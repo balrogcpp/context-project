@@ -42,29 +42,6 @@ externalproject_add(Target_SDL3
 )
 
 
-externalproject_add(Target_pugixml
-        EXCLUDE_FROM_ALL true
-        PREFIX ${DEPS_PREFIX_LOCATION}
-        DOWNLOAD_DIR ${DEPS_SOURCE_LOCATION}
-        SOURCE_DIR ${DEPS_SOURCE_LOCATION}/Target_pugixml
-        DOWNLOAD_COMMAND ${CMAKE_COMMAND} -E chdir ${DEPS_SOURCE_LOCATION}
-        ${CMAKE_COMMAND} -DTARGET=Target_pugixml
-        -DREPO=https://github.com/zeux/pugixml.git
-        -DTAG=v1.16
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/CMake/FetchSource.cmake
-        CMAKE_GENERATOR ${CMAKE_GENERATOR}
-        CMAKE_GENERATOR_PLATFORM ${CMAKE_GENERATOR_PLATFORM}
-        CMAKE_GENERATOR_TOOLSET ${CMAKE_GENERATOR_TOOLSET}
-        CMAKE_ARGS
-        ${EXTERNAL_PROJECT_CFG}
-        -DPUGIXML_STATIC_CRT=ON
-        -DBUILD_SHARED_LIBS=OFF
-        -DPUGIXML_NO_XPATH=OFF
-        -DPUGIXML_NO_STL=OFF
-        -DPUGIXML_NO_EXCEPTIONS=OFF
-)
-
-
 externalproject_add(Target_tinyxml2
         EXCLUDE_FROM_ALL true
         PREFIX ${DEPS_PREFIX_LOCATION}
@@ -163,50 +140,6 @@ externalproject_add(Target_cpr
 )
 
 
-externalproject_add(Target_http
-        EXCLUDE_FROM_ALL true
-        PREFIX ${DEPS_PREFIX_LOCATION}
-        DOWNLOAD_DIR ${DEPS_SOURCE_LOCATION}
-        SOURCE_DIR ${DEPS_SOURCE_LOCATION}/Target_http
-        DOWNLOAD_COMMAND ${CMAKE_COMMAND} -E chdir ${DEPS_SOURCE_LOCATION}
-        ${CMAKE_COMMAND} -DTARGET=Target_http
-        -DREPO=https://github.com/yhirose/cpp-httplib.git
-        -DTAG=v0.54.1
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/CMake/FetchSource.cmake
-        CMAKE_GENERATOR ${CMAKE_GENERATOR}
-        CMAKE_GENERATOR_PLATFORM ${CMAKE_GENERATOR_PLATFORM}
-        CMAKE_GENERATOR_TOOLSET ${CMAKE_GENERATOR_TOOLSET}
-        CMAKE_ARGS
-        ${EXTERNAL_PROJECT_CFG}
-        -DHTTPLIB_USE_OPENSSL_IF_AVAILABLE=OFF
-        -DHTTPLIB_USE_ZLIB_IF_AVAILABLE=OFF
-        -DHTTPLIB_USE_BROTLI_IF_AVAILABLE=OFF
-        -DHTTPLIB_USE_CERTS_FROM_MACOSX_KEYCHAIN=OFF
-)
-
-
-externalproject_add(Target_ghc
-        EXCLUDE_FROM_ALL true
-        PREFIX ${DEPS_PREFIX_LOCATION}
-        DOWNLOAD_DIR ${DEPS_SOURCE_LOCATION}
-        SOURCE_DIR ${DEPS_SOURCE_LOCATION}/Target_ghc
-        DOWNLOAD_COMMAND ${CMAKE_COMMAND} -E chdir ${DEPS_SOURCE_LOCATION}
-        ${CMAKE_COMMAND} -DTARGET=Target_ghc
-        -DREPO=https://github.com/gulrak/filesystem.git
-        -DTAG=v1.5.16
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/CMake/FetchSource.cmake
-        CMAKE_GENERATOR ${CMAKE_GENERATOR}
-        CMAKE_GENERATOR_PLATFORM ${CMAKE_GENERATOR_PLATFORM}
-        CMAKE_GENERATOR_TOOLSET ${CMAKE_GENERATOR_TOOLSET}
-        CMAKE_ARGS
-        ${EXTERNAL_PROJECT_CFG}
-        -DGHC_FILESYSTEM_BUILD_TESTING=OFF
-        -DGHC_FILESYSTEM_BUILD_EXAMPLES=OFF
-        -DGHC_FILESYSTEM_WITH_INSTALL=ON
-        -DGHC_FILESYSTEM_BUILD_STD_TESTING=OFF
-)
-
-
 externalproject_add(Target_SQLiteCpp
         EXCLUDE_FROM_ALL true
         PREFIX ${DEPS_PREFIX_LOCATION}
@@ -280,24 +213,6 @@ externalproject_add(Target_ryaml
         -DRYML_BUILD_API=OFF
         -DRYML_DBG=OFF
         -DRYML_INSTALL=ON
-)
-
-
-externalproject_add(Target_toml
-        EXCLUDE_FROM_ALL true
-        PREFIX ${DEPS_PREFIX_LOCATION}
-        DOWNLOAD_DIR ${DEPS_SOURCE_LOCATION}
-        SOURCE_DIR ${DEPS_SOURCE_LOCATION}/Target_toml
-        DOWNLOAD_COMMAND ${CMAKE_COMMAND} -E chdir ${DEPS_SOURCE_LOCATION}
-        ${CMAKE_COMMAND} -DTARGET=Target_toml
-        -DREPO=https://github.com/marzer/tomlplusplus.git
-        -DTAG=v3.4.0
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/CMake/FetchSource.cmake
-        CMAKE_GENERATOR ${CMAKE_GENERATOR}
-        CMAKE_GENERATOR_PLATFORM ${CMAKE_GENERATOR_PLATFORM}
-        CMAKE_GENERATOR_TOOLSET ${CMAKE_GENERATOR_TOOLSET}
-        CMAKE_ARGS
-        ${EXTERNAL_PROJECT_CFG}
 )
 
 
@@ -411,31 +326,6 @@ externalproject_add(Target_benchmark
         -DBENCHMARK_ENABLE_EXCEPTIONS=OFF
         -DBENCHMARK_ENABLE_WERROR=OFF
         -DBENCHMARK_INSTALL_DOCS=OFF
-)
-
-
-externalproject_add(Target_OgreAudioVideo
-        EXCLUDE_FROM_ALL true
-        DEPENDS Target_OGRE Target_Vorbis Target_Theora
-        PREFIX ${DEPS_PREFIX_LOCATION}
-        DOWNLOAD_DIR ${DEPS_SOURCE_LOCATION}
-        SOURCE_DIR ${DEPS_SOURCE_LOCATION}/Target_OgreAudioVideo
-        GIT_REPOSITORY https://github.com/OGRECave/ogre-audiovideo.git
-        GIT_TAG 26.10
-        PATCH_COMMAND ${CMAKE_COMMAND} -P ${DEPS_PATCH_LOCATION}/PatchCMakeVersion.cmake
-        CMAKE_GENERATOR ${CMAKE_GENERATOR}
-        CMAKE_GENERATOR_PLATFORM ${CMAKE_GENERATOR_PLATFORM}
-        CMAKE_GENERATOR_TOOLSET ${CMAKE_GENERATOR_TOOLSET}
-        CMAKE_ARGS
-        ${EXTERNAL_PROJECT_CFG}
-        -DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS}
-        -DBUILD_VIDEOPLUGIN=ON
-        -DBUILD_AUDIOPLUGIN=ON
-        -DBUILD_DEMOS=OFF
-        -DCMAKE_DISABLE_FIND_PACKAGE_Doxygen=ON
-        -DOGGSOUND_THREADED=ON
-        -DOGGSOUND_PYTHON=OFF
-        -DUSE_EFX=0
 )
 
 
