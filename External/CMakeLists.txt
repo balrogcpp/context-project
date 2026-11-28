@@ -354,7 +354,7 @@ externalproject_add(Target_imgui
         DOWNLOAD_COMMAND ${CMAKE_COMMAND} -E chdir ${DEPS_SOURCE_LOCATION}
         ${CMAKE_COMMAND} -DTARGET=Target_imgui
         -DREPO=https://github.com/ocornut/imgui.git
-        -DTAG=v1.93.0
+        -DTAG=v1.93.1
         -P ${CMAKE_CURRENT_SOURCE_DIR}/CMake/FetchSource.cmake
         SOURCE_DIR ${DEPS_SOURCE_LOCATION}/Target_imgui
         DOWNLOAD_COMMAND ${DOWNLOAD_PLACEHOLDER}
@@ -374,7 +374,7 @@ externalproject_add(Target_OGRE
         DOWNLOAD_COMMAND ${CMAKE_COMMAND} -E chdir ${DEPS_SOURCE_LOCATION}
         ${CMAKE_COMMAND} -DTARGET=Target_OGRE
         -DREPO=https://github.com/OGRECave/ogre.git
-        -DTAG=v14.6.3
+        -DTAG=v14.6.4
         -DPATCH=${DEPS_PATCH_LOCATION}/ogre-14.6.0.patch
         -P ${CMAKE_CURRENT_SOURCE_DIR}/CMake/FetchSource.cmake
         CMAKE_GENERATOR ${CMAKE_GENERATOR}
