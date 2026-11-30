@@ -1,9 +1,25 @@
 from os.path import split, splitext
-import bpy, logging, logging, mathutils, os, re, subprocess, sys, time
+import bpy, logging, logging, mathutils, os, re, shutil, subprocess, sys, time
+from functools import lru_cache
 from . import config
 from . report import Report
 
 logger = logging.getLogger('util')
+
+def _executable_fingerprint(exe):
+    """
+    Return a value that changes when the executable at `exe` is replaced.
+
+    Probing the converter means spawning a process, which is expensive enough
+    that the result is cached (see below). The fingerprint makes sure that
+    installing or upgrading the tools is still picked up without restarting
+    Blender.
+    """
+    path = shutil.which(exe) or exe
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return None
 
 class ProgressBar:
     def __init__(self, name, total):
@@ -26,10 +42,8 @@ class ProgressBar:
         # Update progress through Blender cursor
         bpy.context.window_manager.progress_update(percent)
 
-def xml_converter_parameters():
-    """
-    Return the name of the ogre converter
-    """
+@lru_cache(maxsize=None)
+def _xml_converter_parameters(exe, _fingerprint):
     if sys.platform.startswith("win"):
         # Don't display the Windows GPF dialog if the invoked program dies.
         # See comp.os.ms-windows.programmer.win32
@@ -40,7 +54,6 @@ def xml_converter_parameters():
         SEM_NOGPFAULTERRORBOX = 0x0002 # From MSDN
         ctypes.windll.kernel32.SetErrorMode(SEM_NOGPFAULTERRORBOX);
 
-    exe = config.get('OGRETOOLS_XML_CONVERTER')
     proc = subprocess.Popen([exe,'-v'],stdout=subprocess.PIPE)
     output, _ = proc.communicate()
 
@@ -54,14 +67,18 @@ def xml_converter_parameters():
 
     return ("unknown", (1,9,0),"unknown") # means pre 1.10
 
+def xml_converter_parameters():
+    """
+    Return the name of the ogre converter
+    """
+    exe = config.get('OGRETOOLS_XML_CONVERTER')
+    return _xml_converter_parameters(exe, _executable_fingerprint(exe))
+
 def xml_converter_version():
     return xml_converter_parameters()[1]
 
-def mesh_tool_parameters():
-    """
-    Extract OgreMeshTool version info and stuff
-    """
-    exe = config.get('OGRETOOLS_XML_CONVERTER')
+@lru_cache(maxsize=None)
+def _mesh_tool_parameters(exe, _fingerprint):
     exe_path, name = os.path.split(exe)
     proc = subprocess.Popen([exe], stdout=subprocess.PIPE, cwd=exe_path)
     output, _ = proc.communicate()
@@ -74,6 +91,13 @@ def mesh_tool_parameters():
         return (match.group(1), version, match.group(5))
 
     return ("unknown", (0,0,0), "unknown") # should not happen
+
+def mesh_tool_parameters():
+    """
+    Extract OgreMeshTool version info and stuff
+    """
+    exe = config.get('OGRETOOLS_XML_CONVERTER')
+    return _mesh_tool_parameters(exe, _executable_fingerprint(exe))
 
 def mesh_tool_version():
     return mesh_tool_parameters()[1]
@@ -233,11 +257,8 @@ def mesh_upgrade_tool(infile):
         if config.get('PACK_INT_10_10_10_2') is True and '-pack' in cmd:
             logger.info("- Packed Normals for mesh: %s" % filename)
 
-def detect_converter_type():
-    # todo: executing the same exe twice might not be efficient but will do for now
-    # (twice because version will be extracted later in xml_converter_parameters)
-    exe = config.get('OGRETOOLS_XML_CONVERTER')
-
+@lru_cache(maxsize=None)
+def _detect_converter_type(exe, _fingerprint):
     # extract converter type from its output
     try:
         proc = subprocess.Popen([exe], stdout=subprocess.PIPE)
@@ -252,6 +273,10 @@ def detect_converter_type():
     if output.find("OgreMeshTool") != -1:
         return "OgreMeshTool"
     return "unknown"
+
+def detect_converter_type():
+    exe = config.get('OGRETOOLS_XML_CONVERTER')
+    return _detect_converter_type(exe, _executable_fingerprint(exe))
 
 def mesh_convert(infile):
     # todo: Show a UI dialog to show this error. It's pretty fatal for normal usage.
@@ -280,8 +305,9 @@ def mesh_convert(infile):
 
         # Put logfile into output directory
         logfile_path, name = os.path.split(infile)
+        log_file = os.path.join(logfile_path, 'OgreXMLConverter.log')
         cmd.append('-log')
-        cmd.append(os.path.join(logfile_path, 'OgreXMLConverter.log'))
+        cmd.append(log_file)
 
         # Finally, specify input file
         cmd.append(infile)
@@ -290,9 +316,11 @@ def mesh_convert(infile):
 
         # Instead of asserting, report an error
         if ret != 0:
-            logger.error("OgreXMLConverter returned with non-zero status, check OgreXMLConverter.log")
+            logger.error("OgreXMLConverter returned with non-zero status, check %s" % log_file)
             logger.info(" ".join(cmd))
-            Report.errors.append("OgreXMLConverter finished with non-zero status converting mesh: (%s), unable to proceed" % name)
+            Report.errors.append(
+                "OgreXMLConverter finished with non-zero status converting mesh: (%s), unable to proceed. "
+                "See %s for details." % (name, log_file))
             return False
         else:
             return True
@@ -301,8 +329,12 @@ def mesh_convert(infile):
         # Convert to v2 format if required
         cmd.append('-%s' % config.get('MESH_TOOL_VERSION'))
 
+        # Ask MeshTool to "unoptimize" if necessary. Otherwise we can't read half and qtangents
+        cmd.append("-U")
         # Finally, specify input file
         cmd.append(infile)
+        # MeshTool needs us to specify output file
+        cmd.append(infile + ".xml")
         
         # OgreMeshTool must be run from its own directory (so setting cwd accordingly)
         # otherwise it will complain about missing render system (missing plugins_tools.cfg)
@@ -349,7 +381,7 @@ def xml_convert(infile, has_uvs=False):
 
     if config.get('EXTREMITY_POINTS') > 0 and converter_type == "OgreXMLConverter":
         cmd.append('-x')
-        cmd.append(config.get('EXTREMITY_POINTS'))
+        cmd.append(str(config.get('EXTREMITY_POINTS')))
 
     # OgreMeshTool (OGRE v2): -e = DON'T generate edge lists (for stencil shadows)
     # OgreXMLConverter (OGRE < 1.10): -e = DON'T generate edge lists (for stencil shadows)
@@ -486,175 +518,115 @@ def swap(vec):
         elif len(vec) == 4: return mathutils.Quaternion( [ vec.w, vec.x, vec.z, -vec.y] )
     else:
         logging.warn( 'unknown swap axis mode %s', config.get('SWAP_AXIS') )
-        assert 0
 
-def uid(ob):
-    if ob.uid == 0:
-        high = 0
-        multires = 0
-        for o in bpy.data.objects:
-            if o.uid > high: high = o.uid
-            if o.use_multires_lod: multires += 1
-        high += 1 + (multires*10)
-        if high < 100: high = 100   # start at 100
-        ob.uid = high
-    return ob.uid
+def swap_array(vecs):
+    """Vectorized swap() for an (N, 3) numpy array of vectors"""
+    mode = config.get('SWAP_AXIS')
+    if mode == 'xyz': return vecs
+    elif mode == 'xzy': return vecs[:, [0, 2, 1]]
+    elif mode == '-xzy': return vecs[:, [0, 2, 1]] * vecs.dtype.type([-1, 1, 1])
+    elif mode == 'xz-y': return vecs[:, [0, 2, 1]] * vecs.dtype.type([1, 1, -1])
+    else:
+        logging.warn( 'unknown swap axis mode %s', mode )
+        return vecs
+        assert 0
 
 def timer_diff_str(start):
     return "%0.2f" % (time.time()-start)
 
-def find_bone_index( ob, arm, groupidx): # sometimes the groups are out of order, this finds the right index.
-    if groupidx < len(ob.vertex_groups): # reported by Slacker
-        vg = ob.vertex_groups[ groupidx ]
-        j = 0
-        for i, bone in enumerate(arm.pose.bones):
-            if (config.get('ONLY_DEFORMABLE_BONES') is True) and (bone.bone.use_deform is False):
-                j = j + 1 # if we skip bones we need to adjust the id
-            if bone.name == vg.name:
-                return i-j
-    else:
-        logger.warn('<%s> Object vertex groups (%s) not in sync with armature: %s', ob.name, groupidx, arm.name)
+def get_action_slot(action, anim_data=None, preferred=None):
+    """
+    Return the slot that has to be bound when evaluating `action` on `anim_data`.
 
-def mesh_is_smooth( mesh ):
-    for face in mesh.tessfaces:
-        if face.use_smooth: return True
+    Blender 4.4 introduced slotted actions. Assigning an action in Python does
+    not always auto-assign a slot. This happens in particular for actions that
+    were pushed down to the NLA (for example actions upgraded from Blender 4.3,
+    whose slots are called "Legacy Slot"). Without a bound slot the action is
+    not evaluated at all, so the exported animation is empty.
 
-def find_uv_layer_index( uvname, material=None ):
-    # This breaks if users have uv layers with same name with different indices over different objects
-    idx = 0
-    for mesh in bpy.data.meshes:
-        if material is None or material.name in mesh.materials:
-            if mesh.uv_textures:
-                names = [ uv.name for uv in mesh.uv_textures ]
-                if uvname in names:
-                    idx = names.index( uvname )
-                    break # should we check all objects using material and enforce the same index?
-    return idx
-
-def has_custom_property( a, name ):
-    for prop in a.items():
-        n,val = prop
-        if n == name:
-            return True
-
-def is_strictly_simple_terrain( ob ):
-    # A default plane, with simple-subsurf and displace modifier on Z
-    if len(ob.data.vertices) != 4 and len(ob.data.tessfaces) != 1:
-        return False
-    elif len(ob.modifiers) < 2:
-        return False
-    elif ob.modifiers[0].type != 'SUBSURF' or ob.modifiers[1].type != 'DISPLACE':
-        return False
-    elif ob.modifiers[0].subdivision_type != 'SIMPLE':
-        return False
-    elif ob.modifiers[1].direction != 'Z':
-        return False # disallow NORMAL and other modes
-    else:
-        return True
-
-def get_image_textures( mat ):
-    r = []
-    for s in mat.texture_paint_images:
-        if s:
-            r.append( s )
-    return r
-
-def texture_image_path(image):
-    if not image:
+    Returns None on Blender versions without slotted actions.
+    """
+    if action is None:
         return None
+    slots = getattr(action, 'slots', None)
+    if not slots:
+        return None
+    if preferred is not None:
+        return preferred
+    if anim_data is not None:
+        id_block = getattr(anim_data, 'id_data', None)
+        id_name = getattr(id_block, 'name', None)
+        id_type = getattr(id_block, 'id_type', None)
+        # Mirrors Blender's auto-assignment: prefer a slot named like the ID
+        for slot in slots:
+            if slot.name_display == id_name:
+                return slot
+        # then any slot that can animate this type of ID
+        for slot in slots:
+            if slot.target_id_type == id_type:
+                return slot
+    return slots[0]
 
-    if image.library: # support library linked textures
-        libpath = split(bpy.path.abspath(image.library.filepath))[0]
-        return bpy.path.abspath(image.filepath, libpath)
-    else:
-        if image.packed_file:
-            return image.name + ".png"
+def assign_action(anim_data, action, preferred_slot=None):
+    """
+    Assign `action` to `anim_data` and make sure a slot is bound on Blender 4.4+.
+    """
+    anim_data.action = action
+    slot = get_action_slot(action, anim_data, preferred_slot)
+    if slot is not None and hasattr(anim_data, 'action_slot'):
+        anim_data.action_slot = slot
+    return slot
 
-        return bpy.path.abspath( image.filepath )
+def _slot_channelbag(action, slot):
+    if action is None or slot is None:
+        return None
+    for layer in getattr(action, 'layers', []):
+        for strip in layer.strips:
+            if hasattr(strip, 'channelbag'):
+                channelbag = strip.channelbag(slot)
+                if channelbag is not None:
+                    return channelbag
+    return None
+
+def action_fcurves(action, slot=None):
+    """
+    Return the F-Curves of `action` for `slot`.
+
+    The legacy `action.fcurves` API only exposes the first slot, which is the
+    wrong one for multi-slot actions. Falls back to it on older Blender versions.
+    """
+    if action is None:
+        return []
+    channelbag = _slot_channelbag(action, slot)
+    if channelbag is not None:
+        return channelbag.fcurves
+    return action.fcurves
+
+def action_groups(action, slot=None):
+    if action is None:
+        return []
+    channelbag = _slot_channelbag(action, slot)
+    if channelbag is not None:
+        return channelbag.groups
+    return action.groups
 
 def objects_merge_materials(objs):
     """
-    return a list that contains unique material objects
+    return a set that contains unique material objects.
+
+    Empty material slots are kept as None so the callers can emit
+    _missing_material_ instead of crashing on an unassigned slot.
     """
     materials = set()
     for obj in objs:
+        if obj is None or obj.type != 'MESH':
+            continue
         for mat in obj.data.materials:
+            # adapt to Blender API change: https://developer.blender.org/docs/release_notes/4.2/eevee/#shading-modes
+            if mat is not None:
+                mat['visible_shadow'] = obj.visible_shadow
             materials.add(mat)
     return materials
-
-def indent( level, *args ):
-    if not args:
-        return '    ' * level
-    else:
-        a = ''
-        for line in args:
-            a += '    ' * level
-            a += line
-            a += '\n'
-        return a
-
-def gather_instances():
-    instances = {}
-    for ob in bpy.context.scene.objects:
-        if ob.data and ob.data.users > 1:
-            if ob.data not in instances:
-                instances[ ob.data ] = []
-            instances[ ob.data ].append( ob )
-    return instances
-
-def select_instances( context, name ):
-    for ob in bpy.context.scene.objects:
-        ob.select_set(False)
-    ob = bpy.context.scene.objects[ name ]
-    if ob.data:
-        inst = gather_instances()
-        for ob in inst[ ob.data ]: ob.select_set(True)
-        bpy.context.scene.objects.active = ob
-
-def select_group( context, name, options={} ):
-    for ob in bpy.context.scene.objects:
-        ob.select_set(False)
-    for grp in bpy.data.collections:
-        if grp.name == name:
-            # context.scene.objects.active = grp.objects
-            # Note that the context is read-only. These values cannot be modified directly,
-            # though they may be changed by running API functions or by using the data API.
-            # So bpy.context.object = obj will raise an error. But bpy.context.scene.objects.active = obj
-            # will work as expected. - http://wiki.blender.org/index.php?title=Dev:2.5/Py/API/Intro&useskin=monobook
-            bpy.context.scene.objects.active = grp.objects[0]
-            for ob in grp.objects:
-                ob.select_set(True)
-        else:
-            pass
-
-def get_objects_using_materials( mats ):
-    obs = []
-    for ob in bpy.data.objects:
-        if ob.type == 'MESH':
-            for mat in ob.data.materials:
-                if mat in mats:
-                    if ob not in obs:
-                        obs.append( ob )
-                    break
-    return obs
-
-def get_materials_using_image( img ):
-    mats = []
-    for mat in bpy.data.materials:
-        for slot in get_image_textures( mat ):
-            if slot.texture.image == img:
-                if mat not in mats:
-                    mats.append( mat )
-    return mats
-
-def get_parent_matrix( ob, objects ):
-    if not ob.parent:
-        return mathutils.Matrix(((1,0,0,0),(0,1,0,0),(0,0,1,0),(0,0,0,1)))   # Requiered for Blender SVN > 2.56
-    else:
-        if ob.parent in objects:
-            return ob.parent.matrix_world.copy()
-        else:
-            return get_parent_matrix(ob.parent, objects)
 
 def merge_group( group ):
     logger.info('+ Merge Group: %s' % group.name )
@@ -730,23 +702,6 @@ def get_merge_group( ob, prefix='merge' ):
         logger.warn('Object %s in two %s groups at the same time' % (ob.name, prefix))
         return None
 
-def wordwrap( txt ):
-    r = ['']
-    for word in txt.split(' '): # do not split on tabs
-        word = word.replace('\t', ' '*3)
-        r[-1] += word + ' '
-        if len(r[-1]) > 90:
-            r.append( '' )
-    return r
-
-def get_lights_by_type( T ):
-    r = []
-    for ob in bpy.context.scene.objects:
-        if ob.type == 'LIGHT':
-            if ob.data.type == T:
-                r.append( ob )
-    return r
-
 invalid_chars_in_name     = '"<>\:' # "<> is xml prohibited, : is Ogre prohibited, \ is standard escape char
 invalid_chars_in_filename = '/|?*' + invalid_chars_in_name
 invalid_chars_spaces      = ' \t'
@@ -758,29 +713,6 @@ def clean_object_name(value, invalid_chars = invalid_chars_in_filename, spaces =
     for invalid_char in invalid_chars:
         value = value.replace(invalid_char, '_')
     return value;
-
-def get_subcollision_meshes():
-    ''' returns all collision meshes found in the scene '''
-    r = []
-    for ob in bpy.context.scene.objects:
-        if ob.type=='MESH' and ob.subcollision: r.append( ob )
-    return r
-
-def get_objects_with_subcollision():
-    ''' returns objects that have active sub-collisions '''
-    r = []
-    for ob in bpy.context.scene.objects:
-        if ob.type=='MESH' and ob.collision_mode not in ('NONE', 'PRIMITIVE'):
-            r.append( ob )
-    return r
-
-def get_subcollisions(ob):
-    prefix = '%s.' %ob.collision_mode
-    r = []
-    for child in ob.children:
-        if child.subcollision and child.name.startswith( prefix ):
-            r.append( child )
-    return r
 
 class IndentedWriter(object):
     """

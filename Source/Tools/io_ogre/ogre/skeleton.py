@@ -1,4 +1,4 @@
-import bpy, mathutils, logging, time, sys
+import bpy, mathutils, logging, time, sys, os
 from .. import config
 from ..report import Report
 from ..xml import RDocument
@@ -27,7 +27,7 @@ def dot_skeleton(obj, path, **kwargs):
 
     arm = obj.find_armature()
     if arm and (config.get('ARMATURE_ANIMATION') is True):
-        exported_armatures = kwargs.get('exported_armatures')
+        exported_armatures = kwargs.get('exported_armatures') or []
 
         name = kwargs.get('force_name') or obj.data.name
         if config.get('SHARED_ARMATURE') is True:
@@ -40,6 +40,12 @@ def dot_skeleton(obj, path, **kwargs):
             return None
 
         xmlfile = join(path, '%s.skeleton.xml' % name)
+        binaryfile = join(path, '%s.skeleton' % name)
+
+        if kwargs.get('overwrite', True) is False and \
+                (os.path.isfile(xmlfile) or os.path.isfile(binaryfile)):
+            logger.debug("Skip overwriting existing skeleton: %s" % binaryfile)
+            return None
 
         logger.info('* Generating: %s.skeleton.xml' % name)
 
@@ -387,25 +393,35 @@ class Skeleton(object):
         # Decide keyframes to export:
         # ONLY keyframes (Exported animation won't be affected by Inverse Kinematics, Drivers and modified F-Curves)
         # OR export keyframe each frame over animation range (Exported animation will be affected by Inverse Kinematics, Drivers and modified F-Curves)
+        start_frame = int(frameBegin)
+        end_frame = int(frameEnd)
+
         if config.get('ONLY_KEYFRAMES') is True: # Only keyframes
-            frame_range = [] # Holds a list of keyframes for export
+            frame_range = set() # Holds all keyframes for export
             action = bpy.data.actions[actionName] # actionName is the animation name (NLAtrack child)
+            # The F-Curves have to be read from the slot that is bound to the
+            # armature; the legacy action.fcurves API only exposes slot 0.
+            slot = getattr(arm.animation_data, 'action_slot', None)
             # loops through all channels on the f-curve --> Code taken from: https://blender.stackexchange.com/questions/8387/how-to-get-keyframe-data-from-python
-            for fcu in action.fcurves:
+            for fcu in util.action_fcurves(action, slot):
                 for keyframe in fcu.keyframe_points: # Loops through all the keyframes in the channel
                     kf = int(keyframe.co[0]) # key frame number
-                    if kf not in frame_range: # only add the key frames in once. Keyframes repeat in different channels
-                        frame_range.append(kf)
+                    # Ignore keys outside this strip; Ogre expects keyframe
+                    # times inside [0, animation length].
+                    if start_frame <= kf <= end_frame:
+                        frame_range.add(kf)
+            frame_range = sorted(frame_range)
         else: # Keyframes each frame
-            frame_range = range( int(frameBegin), int(frameEnd) + 1, bpy.context.scene.frame_step) #thanks to Vesa, NOTE: frame_step is [( # of frames / FPS ) / # of frames ] -- I think??
+            frame_range = range( start_frame, end_frame + 1, bpy.context.scene.frame_step) #thanks to Vesa, NOTE: frame_step is [( # of frames / FPS ) / # of frames ] -- I think??
 
         logger.info(" - Exporting action: %s" % actionName)
 
-        progressbar = util.ProgressBar("Frames", len(frame_range) )
+        progressbar = util.ProgressBar("Frames", len(frame_range)) if frame_range else None
 
         # Add keyframes to export
         for frame in frame_range:
-            progressbar.update( frame - frameBegin )
+            if progressbar:
+                progressbar.update( frame - start_frame )
 
             bpy.context.scene.frame_set(frame)
             for bone in self.roots:
@@ -498,6 +514,7 @@ class Skeleton(object):
         elif arm.animation_data:
             savedUseNla = arm.animation_data.use_nla
             savedAction = arm.animation_data.action
+            savedActionSlot = getattr(arm.animation_data, 'action_slot', None)
             arm.animation_data.use_nla = False
             if not len( arm.animation_data.nla_tracks ):
                 Report.warnings.append('You must assign an NLA strip to armature (%s) that defines the start and end frames' % arm.name)
@@ -517,7 +534,7 @@ class Skeleton(object):
                     if action is None:
                         logger.error("NLA strip '%s' has no action" % strip.name)
                         continue
-                    actions[ action.name ] = [action, strip.action_frame_start, strip.action_frame_end]
+                    actions[ action.name ] = [action, strip.action_frame_start, strip.action_frame_end, getattr(strip, 'action_slot', None)]
                     logger.info('  - Action name: %s' % action.name)
                     logger.info('  -  Strip name: %s' % strip.name)
 
@@ -525,11 +542,14 @@ class Skeleton(object):
             for actionName in actionNames:
                 actionData = actions[ actionName ]
                 action = actionData[0]
-                arm.animation_data.action = action  # set as the current action
+                # Assign the action together with the slot used by the NLA
+                # strip. Blender 4.4+ does not necessarily auto-assign a slot,
+                # and without one the action does not animate anything.
+                slot = util.assign_action(arm.animation_data, action, actionData[3])
                 suppressedBones = []
                 if config.get('ONLY_KEYFRAMED_BONES') is True:
                     keyframedBones = {}
-                    for group in action.groups:
+                    for group in util.action_groups(action, slot):
                         keyframedBones[ group.name ] = True
                     for b in self.bones:
                         if (not b.name in keyframedBones) and b.shouldOutput:
@@ -542,7 +562,7 @@ class Skeleton(object):
                     bone = self.get_bone( boneName )
                     bone.shouldOutput = True
             # restore these to what they originally were
-            arm.animation_data.action = savedAction
+            util.assign_action(arm.animation_data, savedAction, savedActionSlot)
             arm.animation_data.use_nla = savedUseNla
 
         # restore

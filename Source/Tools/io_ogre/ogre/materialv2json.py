@@ -2,7 +2,8 @@ import logging, os, shutil, tempfile, json
 from .. import config
 from .. import util
 from ..report import Report
-from .material import material_name, ShaderImageTextureWrapper, gather_metallic_roughness_texture
+from .material import (material_name, ShaderImageTextureWrapper, gather_metallic_roughness_texture,
+                       get_blend_method, get_alpha_clip_threshold)
 from bpy_extras import node_shader_utils
 import bpy.path
 
@@ -36,8 +37,14 @@ class OgreMaterialv2JsonGenerator(object):
         """Process all the materials, create the output json and copy textures"""
         if self.separate_files:
             for mat in self.materials:
+                if mat is None:
+                    logger.warning("Skipping empty material slot for JSON material export")
+                    continue
                 datablock, blendblocks = self.generate_pbs_datablock(mat)
-                dst_filename = os.path.join(self.target_path, "{}.material.json".format(material_name(mat)))
+                dst_filename = os.path.join(
+                    self.target_path,
+                    "{}.material.json".format(util.clean_object_name(material_name(mat)))
+                )
                 logger.info("Writing material '{}'".format(dst_filename))
                 try:
                     with open(dst_filename, 'w') as fp:
@@ -49,11 +56,20 @@ class OgreMaterialv2JsonGenerator(object):
                     Report.errors.append("Unable to create material file '{}'".format(dst_filename))
                     logger.error(e)
         else:
-            dst_filename = os.path.join(self.target_path, "{}.material.json".format(self.prefix))
+            dst_filename = os.path.join(
+                self.target_path,
+                "{}.material.json".format(util.clean_object_name(self.prefix))
+            )
             fileblock = {"pbs": {}}
             for mat in self.materials:
+                if mat is None:
+                    logger.warning("Skipping empty material slot for JSON material export")
+                    continue
                 logger.info("Preparing material '{}' for file '{}".format(material_name(mat), dst_filename))
-                fileblock["pbs"][material_name(mat)], fileblock["blendblocks"] = self.generate_pbs_datablock(mat)
+                datablock, blendblocks = self.generate_pbs_datablock(mat)
+                fileblock["pbs"][material_name(mat)] = datablock
+                if blendblocks:
+                    fileblock.setdefault("blendblocks", {}).update(blendblocks)
             try:
                 with open(dst_filename, 'w') as fp:
                     json.dump(fileblock, fp, indent=2, sort_keys=True)
@@ -208,11 +224,12 @@ class OgreMaterialv2JsonGenerator(object):
         blendblocks = {}
         tex_filename = self.prepare_texture(bsdf.alpha_texture)
         # Give blendblock specific settings
-        if material.blend_method == "OPAQUE":     # OPAQUE will pass for now
+        blend_method = get_blend_method(material)
+        if blend_method == "OPAQUE":     # OPAQUE will pass for now
             pass
-        elif material.blend_method == "CLIP":     # CLIP enables alpha_test (alpha rejection)
-            datablock["alpha_test"] = ["greater_equal", material.alpha_threshold, False]
-        elif material.blend_method == "BLEND": 
+        elif blend_method == "CLIP":     # CLIP enables alpha_test (alpha rejection)
+            datablock["alpha_test"] = ["greater_equal", get_alpha_clip_threshold(material), False]
+        elif blend_method == "BLEND":
             datablock["transparency"] = {
                 "mode": "Transparent",        
                 "use_alpha_from_textures": tex_filename != None,  # DEFAULT

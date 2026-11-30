@@ -20,6 +20,25 @@ from .mesh import *
 
 logger = logging.getLogger('scene')
 
+def _is_collision_proxy(ob):
+    """Whether ob is a collision proxy for its parent.
+
+    Historically proxies were marked through the ``subcollision`` property.
+    Naming the object with a ``collision`` prefix is an easier to discover
+    convention and has the same effect. The name-based detection only applies
+    to children of meshes, so that regular objects are not hidden by accident.
+    """
+    if ob.type != 'MESH':
+        return False
+    if ob.subcollision:
+        return True
+    return (ob.name.lower().startswith('collision')
+            and ob.parent is not None and ob.parent.type == 'MESH')
+
+def _is_identity_matrix(mat, eps=1e-5):
+    return all(abs(mat[i][j] - (1.0 if i == j else 0.0)) < eps
+               for i in range(4) for j in range(4))
+
 # Called by io_ogre/ui/exporter.py to start exporting the scene
 def dot_scene(path, scene_name=None):
     """
@@ -40,6 +59,7 @@ def dot_scene(path, scene_name=None):
 
     logger.info("* Processing Scene: %s, path: %s" % (scene_name, path))
     prefix = scene_name
+    converter_type = detect_converter_type()
 
     # If an object has an animation, then we want to export the position at the first frame (with the object at rest)
     # Otherwise the objects position will be at an arbitrary place if current frame is different from frame_start
@@ -52,7 +72,7 @@ def dot_scene(path, scene_name=None):
     linkedgroups = []
     invalidnamewarnings = []
     for ob in bpy.context.scene.objects:
-        if ob.subcollision:
+        if _is_collision_proxy(ob):
             continue
         if ((config.get("EXPORT_HIDDEN") is False) and (ob not in bpy.context.visible_objects)):
             continue
@@ -169,9 +189,11 @@ def dot_scene(path, scene_name=None):
     materials = []
     if config.get("MATERIALS") is True:
         logger.info("* Processing Materials")
-        materials = util.objects_merge_materials(meshes)
+        # Materials with the extern. prefix are loaded by the Ogre project, so
+        # neither export them nor list them as external files.
+        materials = {mat for mat in util.objects_merge_materials(meshes)
+                     if not material.is_extern_material(mat)}
 
-        converter_type= detect_converter_type()
         if converter_type == "OgreMeshTool":
             dot_materialsv2json(materials, path, separate_files=config.get('SEPARATE_MATERIALS'), prefix=prefix)
         elif converter_type == "OgreXMLConverter":
@@ -180,10 +202,13 @@ def dot_scene(path, scene_name=None):
             logger.error("Unknown converter type '{}', will not generate materials".format(converter_type))
             Report.errors.append("Unknown converter type '{}', will not generate materials".format(converter_type))
 
-    doc = ogre_document(materials, path)
+    doc = ogre_document(materials, path, prefix, converter_type)
 
-    mesh_collision_prims = {}
     mesh_collision_files = {}
+
+    # Keep a set for fast membership tests while walking the hierarchy. The
+    # list form is still used above for _flatten() and merge-group bookkeeping.
+    export_objects = set(objects)
 
     # Export the objects in the scene
     for root in roots:
@@ -191,11 +216,10 @@ def dot_scene(path, scene_name=None):
         dot_scene_node_export(root, path = path, doc = doc,
             exported_meshes = exported_meshes,
             meshes = meshes,
-            mesh_collision_prims = mesh_collision_prims,
             mesh_collision_files = mesh_collision_files,
             exported_armatures = exported_armatures,
             prefix = prefix,
-            objects = objects,
+            objects = export_objects,
             xmlparent = doc._scene_nodes
         )
 
@@ -223,75 +247,6 @@ def dot_scene(path, scene_name=None):
     bpy.context.scene.frame_set(frame_current)
 
     logger.info('- Done at %s seconds' % util.timer_diff_str(start))
-
-class _WrapLogic(object):
-    SwapName = { 'frame_property' : 'animation' } # custom name hacks
-
-    def __init__(self, node):
-        self.node = node
-        self.name = node.name
-        self.type = node.type
-
-    def widget(self, layout):
-        box = layout.box()
-        row = box.row()
-        row.label( text=self.type )
-        row.separator()
-        row.prop( self.node, 'name', text='' )
-        if self.type in self.TYPES:
-            for name in self.TYPES[ self.type ]:
-                if name in self.SwapName:
-                    box.prop( self.node, name, text=self.SwapName[name] )
-                else:
-                    box.prop( self.node, name )
-
-    def xml( self, doc ):
-        g = doc.createElement( self.LogicType )
-        g.setAttribute('name', self.name)
-        g.setAttribute('type', self.type)
-        if self.type in self.TYPES:
-            for name in self.TYPES[ self.type ]:
-                attr = getattr( self.node, name )
-                if name in self.SwapName: name = self.SwapName[name]
-                a = doc.createElement( 'component' )
-                g.appendChild(a)
-                a.setAttribute('name', name)
-                if attr is None: a.setAttribute('type', 'POINTER' )
-                else: a.setAttribute('type', type(attr).__name__)
-
-                if type(attr) in (float, int, str, bool): a.setAttribute('value', str(attr))
-                elif not attr: a.setAttribute('value', '')        # None case
-                elif hasattr(attr,'filepath'): a.setAttribute('value', attr.filepath)
-                elif hasattr(attr,'name'): a.setAttribute('value', attr.name)
-                elif hasattr(attr,'x') and hasattr(attr,'y') and hasattr(attr,'z'):
-                    a.setAttribute('value', '%s %s %s' %(attr.x, attr.y, attr.z))
-                else:
-                    logger.error('Unknown type: %s' % attr)
-        return g
-
-class WrapSensor( _WrapLogic ):
-    LogicType = 'sensor'
-    TYPES = {
-        'COLLISION': ['property'],
-        'MESSAGE' : ['subject'],
-        'NEAR' : ['property', 'distance', 'reset_distance'],
-        'RADAR'  :  ['property', 'axis', 'angle', 'distance' ],
-        'RAY'  :  ['ray_type', 'property', 'material', 'axis', 'range', 'use_x_ray'],
-        'TOUCH'  :  ['material'],
-    }
-
-class WrapActuator( _WrapLogic ):
-    LogicType = 'actuator'
-    TYPES = {
-        'CAMERA'  :  ['object', 'height', 'min', 'max', 'axis'],
-        'CONSTRAINT'  :  ['mode', 'limit', 'limit_min', 'limit_max', 'damping'],
-        'MESSAGE' : ['to_property', 'subject', 'body_message'],        #skipping body_type
-        'OBJECT'  :  'damping derivate_coefficient force force_max_x force_max_y force_max_z force_min_x force_min_y force_min_z integral_coefficient linear_velocity mode offset_location offset_rotation proportional_coefficient reference_object torque use_local_location use_local_rotation use_local_torque use_servo_limit_x use_servo_limit_y use_servo_limit_z'.split(),
-        'SOUND'  :  'cone_inner_angle_3d cone_outer_angle_3d cone_outer_gain_3d distance_3d_max distance_3d_reference gain_3d_max gain_3d_min mode pitch rolloff_factor_3d sound use_sound_3d volume'.split(),        # note .sound contains .filepath
-        'VISIBILITY'  :  'apply_to_children use_occlusion use_visible'.split(),
-        'SHAPE_ACTION'  :  'frame_blend_in frame_end frame_property frame_start mode property use_continue_last_frame'.split(),
-        'EDIT_OBJECT'  :  'dynamic_operation linear_velocity mass mesh mode object time track_object use_3d_tracking use_local_angular_velocity use_local_linear_velocity use_replace_display_mesh use_replace_physics_mesh'.split(),
-    }
 
 def _property_helper(doc, user, propname, propvalue):
     prop = doc.createElement('property')
@@ -392,7 +347,7 @@ def _ogre_node_helper( doc, ob, prefix='', pos=None, rot=None, scl=None ):
 
     return o
 
-def ogre_document(materials, path):
+def ogre_document(materials, path, prefix=None, converter_type=None):
     now = time.time()
     doc = RDocument()
     scn = doc.createElement('scene')
@@ -419,14 +374,36 @@ def ogre_document(materials, path):
         scn.appendChild( n )
 
     # External files
-    for mat in materials:
-        if mat is None: continue
+    if converter_type is None:
+        converter_type = util.detect_converter_type()
+    material_ext = 'material.json' if converter_type == "OgreMeshTool" else 'material'
+
+    external_files = []
+    if config.get('MATERIALS') is True and materials:
+        if config.get('SEPARATE_MATERIALS') is True:
+            for mat in materials:
+                if mat is None:
+                    # dot_materials() writes _missing_material_.material
+                    if converter_type == "OgreXMLConverter":
+                        external_files.append('_missing_material_.' + material_ext)
+                    continue
+                external_files.append(material.material_filename(mat) + '.' + material_ext)
+        else:
+            # dot_materials()/dot_materialsv2json() write one combined file
+            combined_prefix = prefix or bpy.context.scene.name
+            external_files.append(clean_object_name(combined_prefix) + '.' + material_ext)
+
+    seen_externals = set()
+    for filename in external_files:
+        if filename in seen_externals:
+            continue
+        seen_externals.add(filename)
         item = doc.createElement('item')
         external.appendChild( item )
         item.setAttribute('type', 'material')
         a = doc.createElement('file')
         item.appendChild( a )
-        a.setAttribute('name', '%s.material' % material.material_name(mat))
+        a.setAttribute('name', filename)
 
     # Environment settings
     world = bpy.context.scene.world
@@ -655,11 +632,41 @@ def dot_scene_skybox_export( path ):
 
 # Recursive Node export
 def dot_scene_node_export( ob, path, doc=None, rex=None,
-        exported_meshes=[], meshes=[], mesh_collision_prims={}, mesh_collision_files={},
-        exported_armatures=[], prefix='', objects=[], xmlparent=None ):
+        exported_meshes=[], meshes=[], mesh_collision_files={},
+        exported_armatures=[], prefix='', objects=None, xmlparent=None ):
 
     o = _ogre_node_helper( doc, ob )
     xmlparent.appendChild(o)
+
+    def _export_children():
+        for child in ob.children:
+            # Selection and visibility must be honored for child nodes too;
+            # otherwise exporting one selected parent drags its whole hierarchy
+            # (including hidden/unselected meshes) into the .scene file.
+            if objects is not None and child not in objects:
+                logger.debug("Skip exporting node: %s (not selected/visible)" % child.name)
+                continue
+            if _is_collision_proxy(child):
+                # Collision proxies are exported with their parent entity and
+                # must not become scene nodes of their own.
+                continue
+            dot_scene_node_export( child,
+                path, doc = doc, rex = rex,
+                exported_meshes = exported_meshes,
+                meshes = meshes,
+                mesh_collision_files = mesh_collision_files,
+                exported_armatures = exported_armatures,
+                prefix = prefix,
+                objects=objects,
+                xmlparent=o
+            )
+
+    # An unselected ancestor may still be needed to preserve the transform
+    # hierarchy, but it must not contribute its own mesh/camera/light.
+    if objects is not None and ob not in objects:
+        logger.debug("Exporting unselected/hidden ancestor as transform node only: %s" % ob.name)
+        _export_children()
+        return
 
     # if config.get('EXPORT_USER') is True:
     # Custom user props
@@ -681,9 +688,6 @@ def dot_scene_node_export( ob, path, doc=None, rex=None,
 
     if ob.type == 'MESH' and len(ob.data.loop_triangles):
         collisionFile = None
-        collisionPrim = None
-        if ob.data.name in mesh_collision_prims:
-            collisionPrim = mesh_collision_prims[ ob.data.name ]
         if ob.data.name in mesh_collision_files:
             collisionFile = mesh_collision_files[ ob.data.name ]
         
@@ -696,19 +700,44 @@ def dot_scene_node_export( ob, path, doc=None, rex=None,
         _mesh_instance_helper(e, ob, "static")
         _mesh_instance_helper(e, ob, "instanced")
 
-        if not collisionPrim and not collisionFile:
-            for child in ob.children:
-                if child.subcollision and child.name.startswith('DECIMATE'):
-                    collisionFile = '%s_collision_%s.mesh' % (prefix, ob.data.name)
-                    break
-            if collisionFile:
-                mesh_collision_files[ ob.data.name ] = collisionFile
-                mesh.dot_mesh(child, path, force_name='%s_collision_%s' % (prefix, ob.data.name) )
-                skeleton.dot_skeleton(child, path)
+        if not collisionFile:
+            proxies = [child for child in ob.children if _is_collision_proxy(child)]
+            if len(proxies) > 1:
+                warning = ('Object "%s" has %i collision proxies, but only one '
+                           'collisionFile can be exported; using "%s"'
+                           % (ob.name, len(proxies), proxies[0].name))
+                logger.warning(warning)
+                Report.warnings.append(warning)
 
-        if collisionPrim:
-            e.setAttribute('collisionPrim', collisionPrim )
-        elif collisionFile:
+            if proxies:
+                child = proxies[0]
+                if len(child.data.polygons) == 0:
+                    warning = 'Collision proxy "%s" of object "%s" has no faces; not exporting it' % (child.name, ob.name)
+                    logger.warning(warning)
+                    Report.warnings.append(warning)
+                else:
+                    if not _is_identity_matrix(child.matrix_local):
+                        warning = ('Collision proxy "%s" of object "%s" is not at the '
+                                   'same transform as its parent; the exported collision '
+                                   'mesh will not match the visual mesh'
+                                   % (child.name, ob.name))
+                        logger.warning(warning)
+                        Report.warnings.append(warning)
+
+                    collision_name = '%s_collision' % clean_object_name(ob.data.name)
+                    collisionFile = collision_name + '.mesh'
+                    mesh_collision_files[ ob.data.name ] = collisionFile
+                    mesh.dot_mesh(child, path, force_name=collision_name,
+                                  ignore_visibility=True)
+                    # A collision mesh has no node of its own, so its skeletonlink
+                    # is derived from the forced mesh name. Match that here unless
+                    # a shared armature is used, in which case both sides use the
+                    # armature name.
+                    skeleton_force_name = None if config.get('SHARED_ARMATURE') else collision_name
+                    skeleton.dot_skeleton(child, path, force_name=skeleton_force_name,
+                                          exported_armatures=exported_armatures)
+
+        if collisionFile:
             e.setAttribute('collisionFile', collisionFile )
 
         #if config.get('EXPORT_USER') is True:
@@ -723,7 +752,7 @@ def dot_scene_node_export( ob, path, doc=None, rex=None,
                     logger.warning("Object \"%s\" has non uniform scale or rotation" % ob.name)
                     Report.warnings.append("Object \"%s\" has non uniform scale or rotation, exported mesh will look different" % ob.name)
 
-            exists = os.path.isfile( join( path, '%s.mesh' % ob.data.name ) )
+            exists = os.path.isfile( join( path, '%s.mesh' % clean_object_name(ob.data.name) ) )
             overwrite = not exists or (exists and (config.get("MESH_OVERWRITE") is True))
             tangents = int(config.get("GENERATE_TANGENTS"))
             mesh.dot_mesh(ob, path, overwrite=overwrite, tangents=tangents)
@@ -763,8 +792,7 @@ def dot_scene_node_export( ob, path, doc=None, rex=None,
                             _mesh_instance_helper(e, ob, "static")
                             _mesh_instance_helper(e, ob, "instanced")
 
-                            if collisionPrim: e.setAttribute('collisionPrim', collisionPrim )
-                            elif collisionFile: e.setAttribute('collisionFile', collisionFile )
+                            if collisionFile: e.setAttribute('collisionFile', collisionFile )
                     vecs += newvecs
 
         # Deal with Particle Systems
@@ -882,15 +910,4 @@ def dot_scene_node_export( ob, path, doc=None, rex=None,
     if config.get('NODE_ANIMATION') is True:
         node_anim.dot_nodeanim(ob, doc, o)
 
-    for child in ob.children:
-        dot_scene_node_export( child,
-            path, doc = doc, rex = rex,
-            exported_meshes = exported_meshes,
-            meshes = meshes,
-            mesh_collision_prims = mesh_collision_prims,
-            mesh_collision_files = mesh_collision_files,
-            exported_armatures = exported_armatures,
-            prefix = prefix,
-            objects=objects,
-            xmlparent=o
-        )
+    _export_children()

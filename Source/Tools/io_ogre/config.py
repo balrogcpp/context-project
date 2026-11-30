@@ -58,7 +58,7 @@ _CONFIG_DEFAULTS_ALL = {
     'USE_FFP_PARAMETERS': False,
 
     # Textures
-    'MAX_TEXTURE_SIZE' : 1024,
+    'MAX_TEXTURE_SIZE' : 4096,
     'FORCE_IMAGE_FORMAT' : 'dds',
     'TOUCH_TEXTURES' : True,
     'DDS_MIPS' : 16,
@@ -78,13 +78,14 @@ _CONFIG_DEFAULTS_ALL = {
     'ARRAY' : True,
     'EXTREMITY_POINTS' : 0,
     'GENERATE_EDGE_LISTS' : False,
-    'GENERATE_TANGENTS' : '3',
+    'GENERATE_TANGENTS' : '4',
     'PACK_INT_10_10_10_2': True,
     'OPTIMISE_ANIMATIONS' : True,
     'INTERFACE_TOGGLE': False,
     'OPTIMISE_VERTEX_CACHE' : True,
     'OPTIMISE_VERTEX_BUFFERS' : True,
     'OPTIMISE_VERTEX_BUFFERS_OPTIONS' : 'puqs',
+    'UNSHARE_GEOMETRY' : True,
 
     # LOD
     'LOD_GENERATION': '0',
@@ -146,7 +147,7 @@ if sys.platform.startswith('linux') or sys.platform.startswith('darwin') or sys.
         if path.startswith('~'):
             _CONFIG_DEFAULTS_UNIX[ tag ] = os.path.expanduser( path )
         #elif tag.startswith('OGRETOOLS') and not os.path.isfile( path ):
-        #    _CONFIG_DEFAULTS_UNIX[ tag ] = os.path.join( '/usr/local/bin', os.path.split( path )[-1] )
+            #CONFIG_DEFAULTS_UNIX[ tag ] = os.path.join( '/usr/local/bin', os.path.split( path )[-1] )
     del tag
     del path
 
@@ -187,25 +188,6 @@ def load_config():
                 logger.error('Unknown platform: %s' % sys.platform)
                 assert 0
 
-    # Setup temp hidden RNA to expose the file paths
-    for tag in _CONFIG_TAGS_:
-        default = config_dict[ tag ]
-        #func = eval( 'lambda self,con: config_dict.update( {"%s" : self.%s} )' %(tag,tag) )
-        func = lambda self,con: config_dict.update( {tag : getattr(self,tag,default)} )
-        if type(default) is bool:
-            prop = BoolProperty( name=tag,
-                                 description='updates bool setting',
-                                 default=default,
-                                 options={'SKIP_SAVE'},
-                                 update=func)
-        else:
-            prop = StringProperty( name=tag,
-                    description='updates path setting',
-                    maxlen=128,
-                    default=default,
-                    options={'SKIP_SAVE'},
-                    update=func)
-        setattr( bpy.types.WindowManager, tag, prop )
 
     return config_dict
 
