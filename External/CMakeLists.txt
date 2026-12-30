@@ -73,6 +73,7 @@ if (MSVC)
 endif ()
 
 list(APPEND COPY_BUILD_FLAGS -DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS}
+        -DCMAKE_CXX_STANDARD=${CMAKE_CXX_STANDARD}
         -DCMAKE_C_FLAGS=${CMAKE_C_FLAGS}
         -DCMAKE_STATIC_LINKER_FLAGS=${CMAKE_STATIC_LINKER_FLAGS}
         -DCMAKE_SHARED_LINKER_FLAGS=${CMAKE_SHARED_LINKER_FLAGS}
@@ -97,7 +98,7 @@ externalproject_add(Target_SDL2
         CMAKE_ARGS
         ${EXTERNAL_PROJECT_CFG}
         -DSDL_SHARED_ENABLED_BY_DEFAULT=OFF
-        -DSDL_AUDIO=OFF
+        -DSDL_AUDIO=ON
         -DSDL_TIMERS=OFF
         -DSDL_LOCALE=OFF
         -DSDL_FILESYSTEM=OFF
@@ -485,8 +486,8 @@ externalproject_add(Target_OgreAudio
         ${EXTERNAL_PROJECT_CFG}
         -DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS}
         -DCMAKE_CXX_STANDARD=${CMAKE_CXX_STANDARD}
-        -DBUILD_VIDEOPLUGIN=OFF
         -DBUILD_AUDIOPLUGIN=ON
+        -DBUILD_VIDEOPLUGIN=OFF
         -DBUILD_DEMOS=OFF
         -DCMAKE_DISABLE_FIND_PACKAGE_Doxygen=ON
         -DOGGSOUND_THREADED=ON
@@ -598,7 +599,7 @@ externalproject_add(Target_toml
         DOWNLOAD_COMMAND ${CMAKE_COMMAND} -E chdir ${DEPS_SOURCE_LOCATION}
         ${CMAKE_COMMAND} -DTARGET=Target_toml
         -DREPO=https://github.com/marzer/tomlplusplus.git
-        -DTAG=v3.5.2
+        -DTAG=v3.5.3
         -P ${CMAKE_CURRENT_SOURCE_DIR}/CMake/FetchSource.cmake
         CMAKE_GENERATOR ${CMAKE_GENERATOR}
         CMAKE_GENERATOR_PLATFORM ${CMAKE_GENERATOR_PLATFORM}
@@ -743,20 +744,21 @@ macro(add_external_target_static package)
     endif ()
 endmacro()
 
-add_external_target(OpenAL)
+#add_external_target(OpenAL)
+#add_external_target_static(Vorbis)
+#add_external_target_static(Theora)
 add_external_target_static(fmt)
 add_external_target_static(SDL2)
 add_external_target_static(Bullet)
-add_external_target_static(Vorbis)
-add_external_target_static(Theora)
 set(OGRE_STATIC 1)
 set(OGRE_IGNORE_ENV 1)
 add_external_target_static(OGRE)
+#add_external_target_static(OgreAudio)
 add_external_target_static(OpenSSL)
 find_package_static(sodium)
 add_external_target_static(yojimbo)
-add_external_target_static(Lua)
-add_external_target_static(sol2)
+#add_external_target_static(Lua)
+#add_external_target_static(sol2)
 set(CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH TRUE)
 set(CMAKE_FIND_USE_PACKAGE_REGISTRY TRUE)
 set(CMAKE_FIND_USE_CMAKE_SYSTEM_PATH TRUE)

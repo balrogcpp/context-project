@@ -336,7 +336,7 @@ externalproject_add(Target_OgreProcedural
         DOWNLOAD_DIR ${DEPS_SOURCE_LOCATION}
         SOURCE_DIR ${DEPS_SOURCE_LOCATION}/Target_OgreProcedural
         GIT_REPOSITORY https://github.com/OGRECave/ogre-procedural.git
-        GIT_TAG 338a56566d70ff9c34ed196e79a2a178d83c3c7c
+        GIT_TAG bd535c090e983ee3df0689b5ba9a8234e5b2ab41
         GIT_SHALLOW false
         PATCH_COMMAND ${CMAKE_COMMAND} -E chdir ${DEPS_SOURCE_LOCATION}/Target_OgreProcedural ${GIT_EXECUTABLE} reset -q --hard
         COMMAND ${CMAKE_COMMAND} -E chdir ${DEPS_SOURCE_LOCATION}/Target_OgreProcedural ${GIT_EXECUTABLE} apply -q --reject --ignore-space-change --unidiff-zero ${DEPS_PATCH_LOCATION}/OgreProcedural.patch
@@ -346,6 +346,7 @@ externalproject_add(Target_OgreProcedural
         CMAKE_ARGS
         ${EXTERNAL_PROJECT_CFG}
         -DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS}
+        -DCMAKE_CXX_STANDARD=${CMAKE_CXX_STANDARD}
         -DCMAKE_DISABLE_FIND_PACKAGE_Freetype=ON
         -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON
         -DCMAKE_DISABLE_FIND_PACKAGE_assimp=ON
@@ -372,6 +373,7 @@ externalproject_add(Target_OgrePagedGeometry
         CMAKE_ARGS
         ${EXTERNAL_PROJECT_CFG}
         -DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS}
+        -DCMAKE_CXX_STANDARD=${CMAKE_CXX_STANDARD}
 )
 
 
