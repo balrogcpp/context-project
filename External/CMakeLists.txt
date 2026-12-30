@@ -1,6 +1,7 @@
 # cmake min version
 cmake_minimum_required(VERSION 3.22.0)
 project(External)
+set(CMAKE_CXX_STANDARD 20)
 
 # externalproject_add and c++ flags
 include(ExternalProject)
@@ -753,7 +754,7 @@ add_external_target_static(Bullet)
 set(OGRE_STATIC 1)
 set(OGRE_IGNORE_ENV 1)
 add_external_target_static(OGRE)
-#add_external_target_static(OgreAudio)
+add_external_target_static(OgreAudio)
 add_external_target_static(OpenSSL)
 find_package_static(sodium)
 add_external_target_static(yojimbo)
