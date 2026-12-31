@@ -42,6 +42,72 @@ externalproject_add(Target_SDL3
 )
 
 
+externalproject_add(Target_Ogg
+        EXCLUDE_FROM_ALL true
+        PREFIX ${DEPS_PREFIX_LOCATION}
+        DOWNLOAD_DIR ${DEPS_SOURCE_LOCATION}
+        SOURCE_DIR ${DEPS_SOURCE_LOCATION}/Target_Ogg
+        DOWNLOAD_COMMAND ${CMAKE_COMMAND} -E chdir ${DEPS_SOURCE_LOCATION}
+        ${CMAKE_COMMAND} -DTARGET=Target_Ogg
+        -DREPO=https://github.com/xiph/ogg.git
+        -DTAG=v1.3.6
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/CMake/FetchSource.cmake
+        PATCH_COMMAND ${CMAKE_COMMAND} -P ${DEPS_PATCH_LOCATION}/PatchCMakeVersion.cmake
+        CMAKE_GENERATOR ${CMAKE_GENERATOR}
+        CMAKE_GENERATOR_PLATFORM ${CMAKE_GENERATOR_PLATFORM}
+        CMAKE_GENERATOR_TOOLSET ${CMAKE_GENERATOR_TOOLSET}
+        CMAKE_ARGS
+        ${EXTERNAL_PROJECT_CFG}
+        -DINSTALL_DOCS=OFF
+        -DINSTALL_PKG_CONFIG_MODULE=OFF
+        -DINSTALL_CMAKE_PACKAGE_MODULE=ON
+        -DBUILD_SHARED_LIBS=OFF
+        -DBUILD_FRAMEWORK=OFF
+        -DBUILD_TESTING=OFF
+)
+
+
+externalproject_add(Target_Vorbis
+        EXCLUDE_FROM_ALL true
+        DEPENDS Target_Ogg
+        PREFIX ${DEPS_PREFIX_LOCATION}
+        DOWNLOAD_COMMAND ${CMAKE_COMMAND} -E chdir ${DEPS_SOURCE_LOCATION}
+        ${CMAKE_COMMAND} -DTARGET=Target_Vorbis
+        -DREPO=https://github.com/xiph/vorbis.git
+        -DTAG=v1.3.7
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/CMake/FetchSource.cmake
+        SOURCE_DIR ${DEPS_SOURCE_LOCATION}/Target_Vorbis
+        DOWNLOAD_COMMAND ${DOWNLOAD_PLACEHOLDER}
+        PATCH_COMMAND ${CMAKE_COMMAND} -P ${DEPS_PATCH_LOCATION}/PatchCMakeVersion.cmake
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${DEPS_PATCH_LOCATION}/FindOgg.cmake ${DEPS_SOURCE_LOCATION}/Target_Vorbis/cmake/FindOgg.cmake
+        CMAKE_GENERATOR ${CMAKE_GENERATOR}
+        CMAKE_GENERATOR_PLATFORM ${CMAKE_GENERATOR_PLATFORM}
+        CMAKE_GENERATOR_TOOLSET ${CMAKE_GENERATOR_TOOLSET}
+        CMAKE_ARGS
+        ${EXTERNAL_PROJECT_CFG}
+        -DBUILD_SHARED_LIBS=OFF
+)
+
+
+externalproject_add(Target_Theora
+        EXCLUDE_FROM_ALL true
+        DEPENDS Target_Ogg Target_Vorbis
+        PREFIX ${DEPS_PREFIX_LOCATION}
+        DOWNLOAD_DIR ${DEPS_SOURCE_LOCATION}
+        SOURCE_DIR ${DEPS_SOURCE_LOCATION}/Target_Theora
+        GIT_REPOSITORY https://github.com/xiph/theora.git
+        GIT_TAG 28fd5ec77f0ad0e07a371cef1047828116f6bd8a
+        GIT_SHALLOW false
+        PATCH_COMMAND ${CMAKE_COMMAND} -E copy_if_different ${DEPS_PATCH_LOCATION}/theora.cmake ${DEPS_SOURCE_LOCATION}/Target_Theora/CMakeLists.txt
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${DEPS_PATCH_LOCATION}/FindOgg.cmake ${DEPS_SOURCE_LOCATION}/Target_Theora/cmake/FindOgg.cmake
+        CMAKE_GENERATOR ${CMAKE_GENERATOR}
+        CMAKE_GENERATOR_PLATFORM ${CMAKE_GENERATOR_PLATFORM}
+        CMAKE_GENERATOR_TOOLSET ${CMAKE_GENERATOR_TOOLSET}
+        CMAKE_ARGS
+        ${EXTERNAL_PROJECT_CFG}
+)
+
+
 externalproject_add(Target_tinyxml2
         EXCLUDE_FROM_ALL true
         PREFIX ${DEPS_PREFIX_LOCATION}
