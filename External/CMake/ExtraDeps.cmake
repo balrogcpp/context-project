@@ -375,6 +375,32 @@ externalproject_add(Target_benchmark
 )
 
 
+externalproject_add(Target_OgreAudioVideo
+        EXCLUDE_FROM_ALL true
+        DEPENDS Target_OGRE
+        PREFIX ${DEPS_PREFIX_LOCATION}
+        DOWNLOAD_DIR ${DEPS_SOURCE_LOCATION}
+        SOURCE_DIR ${DEPS_SOURCE_LOCATION}/Target_OgreAudio
+        GIT_REPOSITORY https://github.com/OGRECave/ogre-audiovideo.git
+        GIT_TAG 26.12
+        PATCH_COMMAND ${CMAKE_COMMAND} -P ${DEPS_PATCH_LOCATION}/PatchCMakeVersion.cmake
+        CMAKE_GENERATOR ${CMAKE_GENERATOR}
+        CMAKE_GENERATOR_PLATFORM ${CMAKE_GENERATOR_PLATFORM}
+        CMAKE_GENERATOR_TOOLSET ${CMAKE_GENERATOR_TOOLSET}
+        CMAKE_ARGS
+        ${EXTERNAL_PROJECT_CFG}
+        -DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS}
+        -DCMAKE_CXX_STANDARD=${CMAKE_CXX_STANDARD}
+        -DBUILD_AUDIOPLUGIN=ON
+        -DBUILD_VIDEOPLUGIN=OFF
+        -DBUILD_DEMOS=OFF
+        -DCMAKE_DISABLE_FIND_PACKAGE_Doxygen=ON
+        -DOGGSOUND_THREADED=ON
+        -DOGGSOUND_PYTHON=OFF
+        -DUSE_EFX=AUTO
+)
+
+
 externalproject_add(Target_OgreProcedural
         EXCLUDE_FROM_ALL true
         DEPENDS Target_OGRE
