@@ -405,8 +405,6 @@ externalproject_add(Target_OGRE
 )
 
 
-
-
 externalproject_add(Target_http
         EXCLUDE_FROM_ALL true
         PREFIX ${DEPS_PREFIX_LOCATION}

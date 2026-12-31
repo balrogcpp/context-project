@@ -16,8 +16,8 @@ RUN apt-get update \
     && apt-get clean
 
 
-ARG CLANG_MAJOR=21
-ARG CLANG_VERSION=2100
+ARG CLANG_MAJOR=23
+ARG CLANG_VERSION=2300
 ARG STDLIB_APT_MAJOR=15
 RUN echo "deb http://apt.llvm.org/${UBUNTU_VERSION} llvm-toolchain-${UBUNTU_VERSION}-${CLANG_MAJOR} main" >> /etc/apt/sources.list \
     && curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | apt-key add - \
@@ -42,10 +42,10 @@ ARG MINGW_ROOT=/mingw
 ARG GCC_HOME=/usr
 ARG GNU_MIRROR=https://sourceware.org/pub
 ARG FREEDESKTOP_MIRROR=https://pkg-config.freedesktop.org
-ARG BINUTILS_VERSION=2.46.0
+ARG BINUTILS_VERSION=2.47
 ARG MINGW_VERSION=14.0.0
-ARG GCC_VERSION=15.2.0
-ARG GCC_VERSION_DEC=1520
+ARG GCC_VERSION=16.2.0
+ARG GCC_VERSION_DEC=1620
 ARG PKG_CONFIG_VERSION=0.29.2
 ARG GCC_APT_MAJOR=13
 ARG GCC_APT_MAJOR_DEC=1300
@@ -153,25 +153,25 @@ RUN apt-get update \
 
 
 # apple
-COPY ./tarballs ./tarballs
-ARG OSXCROSS_ROOT=/usr/local/osxcross
-ARG OSXCROSS_GIT_HASH=e6ab3fa7423f9235ce9ed6381d6d3af191b46b59
-ARG CMAKE_VERSION=4.3.3
-ARG CMAKE_HOME=/opt/cmake-${CMAKE_VERSION}
-RUN apt-get update \
-    && apt-get -y install --no-install-recommends git python3 libxml2 lzma-dev libxml2-dev libssl-dev libbz2-dev \
-    && curl -fsSL -O https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-Linux-x86_64.sh \
-    && mkdir ${CMAKE_HOME} && sh cmake-${CMAKE_VERSION}-Linux-x86_64.sh --skip-license --prefix=${CMAKE_HOME} && rm -f cmake-${CMAKE_VERSION}-Linux-x86_64.sh \
-    && export PATH="${CMAKE_HOME}/bin:${PATH}" \
-    && curl -fsSL https://github.com/tpoechtrager/osxcross/archive/${OSXCROSS_GIT_HASH}.zip -o osxcross.zip \
-    && unzip osxcross.zip && rm -f osxcross.zip && mv osxcross-${OSXCROSS_GIT_HASH} osxcross \
-    && cd osxcross \
-    && cp -r ../tarballs . && rm -rf ../tarballs \
-    && UNATTENDED=1 TARGET_DIR=${OSXCROSS_ROOT} bash build.sh \
-    && rm -rf ../osxcross \
-    && rm -rf ${CMAKE_HOME} \
-    && apt-get -y purge git python3 lzma-dev libxml2-dev libssl-dev libbz2-dev \
-    && apt-get -y autoremove --purge \
-    && apt-get clean
-ENV PATH="${OSXCROSS_ROOT}/bin:${PATH}"
-ENV OSXCROSS_TOOLCHAIN_FILE=${OSXCROSS_ROOT}/toolchain.cmake
+#COPY ./tarballs ./tarballs
+#ARG OSXCROSS_ROOT=/usr/local/osxcross
+#ARG OSXCROSS_GIT_HASH=e6ab3fa7423f9235ce9ed6381d6d3af191b46b59
+#ARG CMAKE_VERSION=4.3.3
+#ARG CMAKE_HOME=/opt/cmake-${CMAKE_VERSION}
+#RUN apt-get update \
+#    && apt-get -y install --no-install-recommends git python3 libxml2 lzma-dev libxml2-dev libssl-dev libbz2-dev \
+#    && curl -fsSL -O https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-Linux-x86_64.sh \
+#    && mkdir ${CMAKE_HOME} && sh cmake-${CMAKE_VERSION}-Linux-x86_64.sh --skip-license --prefix=${CMAKE_HOME} && rm -f cmake-${CMAKE_VERSION}-Linux-x86_64.sh \
+#    && export PATH="${CMAKE_HOME}/bin:${PATH}" \
+#    && curl -fsSL https://github.com/tpoechtrager/osxcross/archive/${OSXCROSS_GIT_HASH}.zip -o osxcross.zip \
+#    && unzip osxcross.zip && rm -f osxcross.zip && mv osxcross-${OSXCROSS_GIT_HASH} osxcross \
+#    && cd osxcross \
+#    && cp -r ../tarballs . && rm -rf ../tarballs \
+#    && UNATTENDED=1 TARGET_DIR=${OSXCROSS_ROOT} bash build.sh \
+#    && rm -rf ../osxcross \
+#    && rm -rf ${CMAKE_HOME} \
+#    && apt-get -y purge git python3 lzma-dev libxml2-dev libssl-dev libbz2-dev \
+#    && apt-get -y autoremove --purge \
+#    && apt-get clean
+#ENV PATH="${OSXCROSS_ROOT}/bin:${PATH}"
+#ENV OSXCROSS_TOOLCHAIN_FILE=${OSXCROSS_ROOT}/toolchain.cmake
