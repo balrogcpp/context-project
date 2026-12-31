@@ -405,32 +405,6 @@ externalproject_add(Target_OGRE
 )
 
 
-externalproject_add(Target_Lua
-        EXCLUDE_FROM_ALL true
-        PREFIX ${DEPS_PREFIX_LOCATION}
-        DOWNLOAD_DIR ${DEPS_SOURCE_LOCATION}
-        SOURCE_DIR ${DEPS_SOURCE_LOCATION}/Target_Lua
-        DOWNLOAD_COMMAND ${CMAKE_COMMAND} -E chdir ${DEPS_SOURCE_LOCATION}
-        ${CMAKE_COMMAND} -DTARGET=Target_Lua
-        -DREPO=https://github.com/lua/lua.git
-        -DTAG=v5.5.1
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/CMake/FetchSource.cmake
-        PATCH_COMMAND ${CMAKE_COMMAND} -E copy_if_different ${DEPS_PATCH_LOCATION}/lua.cmake ${DEPS_SOURCE_LOCATION}/Target_Lua/CMakeLists.txt
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${DEPS_PATCH_LOCATION}/FindReadline.cmake ${DEPS_SOURCE_LOCATION}/Target_Lua/cmake/FindReadline.cmake
-        CMAKE_GENERATOR ${CMAKE_GENERATOR}
-        CMAKE_GENERATOR_PLATFORM ${CMAKE_GENERATOR_PLATFORM}
-        CMAKE_GENERATOR_TOOLSET ${CMAKE_GENERATOR_TOOLSET}
-        CMAKE_ARGS
-        ${EXTERNAL_PROJECT_CFG}
-        -DLUA_EXE=OFF
-        -DLUA_DOC=OFF
-        -DLUA_BUILD_WLUA=OFF
-        -DBUILD_SHARED_LIBS=OFF
-        -DLUA_USE_READLINE=OFF
-        -DLUA_USE_RELATIVE_LOADLIB=OFF
-        -DLUA_USE_POSIX=OFF
-        -DLUA_USE_DLOPEN=OFF
-)
 
 
 externalproject_add(Target_http
@@ -518,32 +492,6 @@ externalproject_add(Target_toml
 )
 
 
-externalproject_add(Target_sol2
-        EXCLUDE_FROM_ALL true
-        PREFIX ${DEPS_PREFIX_LOCATION}
-        DOWNLOAD_DIR ${DEPS_SOURCE_LOCATION}
-        SOURCE_DIR ${DEPS_SOURCE_LOCATION}/Target_sol2
-        DOWNLOAD_COMMAND ${CMAKE_COMMAND} -E chdir ${DEPS_SOURCE_LOCATION}
-        ${CMAKE_COMMAND} -DTARGET=Target_sol2
-        -DREPO=https://github.com/ThePhD/sol2.git
-        -DTAG=v3.5.0
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/CMake/FetchSource.cmake
-        PATCH_COMMAND ${CMAKE_COMMAND} -P ${DEPS_PATCH_LOCATION}/PatchSOL2.cmake
-        CMAKE_GENERATOR ${CMAKE_GENERATOR}
-        CMAKE_GENERATOR_PLATFORM ${CMAKE_GENERATOR_PLATFORM}
-        CMAKE_GENERATOR_TOOLSET ${CMAKE_GENERATOR_TOOLSET}
-        CMAKE_ARGS
-        ${EXTERNAL_PROJECT_CFG}
-        -DLUA_INCLUDE_DIR=${DEPS_INCLUDE_DIR}
-        -DLUA_LIBRARIES=lua
-        -DSOL2_BUILD_LUA=OFF
-        -DBUILD_LUA_AS_DLL=OFF
-        -DLUA_FOUND=ON
-        -DCREATE_LUALIB_TARGET=OFF
-        -DCMAKE_DISABLE_FIND_PACKAGE_Lua=ON
-)
-
-
 externalproject_add(Target_fmt
         EXCLUDE_FROM_ALL true
         PREFIX ${DEPS_PREFIX_LOCATION}
@@ -576,7 +524,7 @@ externalproject_add(Target_OpenSSL
         DOWNLOAD_COMMAND ${CMAKE_COMMAND} -E chdir ${DEPS_SOURCE_LOCATION}
         ${CMAKE_COMMAND} -DTARGET=Target_OpenSSL
         -DREPO=https://github.com/google/boringssl.git
-        -DTAG=0.20261020.0
+        -DTAG=0.20261208.0
         -DPATCH=${DEPS_PATCH_LOCATION}/boringssl.patch
         -P ${CMAKE_CURRENT_SOURCE_DIR}/CMake/FetchSource.cmake
         CMAKE_GENERATOR ${CMAKE_GENERATOR}
