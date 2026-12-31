@@ -33,7 +33,7 @@
 #include "OgreOggSoundPrereqs.h"
 #include <string>
 #include <deque>
-#include <vorbis/vorbisfile.h>
+#include <vector>
 #include "OgreOggSoundCallback.h"
 	
 /**
@@ -43,6 +43,9 @@
 
 namespace OgreOggSound
 {
+	class Playback;
+	extern const Ogre::String MOT_OGG_ISOUND;
+
 	//! Action to perform after a fade has completed.
 	/** 
 	@remarks
@@ -290,6 +293,15 @@ namespace OgreOggSound
 				volume scalar.
 		 */
 		void setVolume(float gain);
+
+		/// Low-pass cutoff in Hz after enableSourceEffects(). Zero bypasses
+		/// filtering. EFX approximates the cutoff with high-frequency gain.
+		void setLowPassCutoff(float hz);
+		float getLowPassCutoff() const { return mLowPassCutoff; }
+		/// Linear send to the shared stereo reverb, in [0, 1]. Zero is dry.
+		void setReverbSend(float gain);
+		float getReverbSend() const { return mReverbSend; }
+
 		/** Gets sounds volume
 		@remarks
 			Gets the current gain value.
@@ -428,7 +440,7 @@ namespace OgreOggSound
 		inline ALuint getSource() const { return mSource; }
 		/** Gets the sounds file name
 		 */
-		virtual const Ogre::String& getFileName( void ) const { return mAudioStream ? Ogre::BLANKSTRING : mAudioStream->getName(); }
+		virtual const Ogre::String& getFileName( void ) const { return mAudioStream ? mAudioStream->getName() : Ogre::BLANKSTRING; }
 		/** Gets the sounds priority
 		 */
 		inline Ogre::uint8 getPriority() const { return mPriority; }
@@ -440,6 +452,10 @@ namespace OgreOggSound
 				Priority (between 0..255)
 		 */
 		inline void setPriority(Ogre::uint8 priority) { mPriority=priority; }
+
+		/// Prevent source stealing while playing or paused. Stopping allows reuse.
+		void setSourceProtected(bool protect) { mSourceProtected = protect; }
+		bool isSourceProtected() const { return mSourceProtected; }
 		/** Adds a time position in a sound as a cue point
 		@remarks
 			Allows the setting of a 'jump-to' point within an audio file.
@@ -516,7 +532,7 @@ namespace OgreOggSound
 		*/
 		void _getSharedProperties(BufferListPtr& buffers, float& length, ALenum& format); 
 	
-		#if OGRE_VERSION_MAJOR == 2
+		#if AV_OGRE_NEXT_VERSION >= 0x20000
 		/** Gets name
 		 */
 		virtual Ogre::String getName();
@@ -532,7 +548,7 @@ namespace OgreOggSound
 		 */
 		OgreOggISound(
 			const Ogre::String& name
-			#if OGRE_VERSION_MAJOR == 2
+			#if AV_OGRE_NEXT_VERSION >= 0x20000
 			, Ogre::SceneManager* scnMgr, Ogre::IdType id, Ogre::ObjectMemoryManager *objMemMgr, Ogre::uint8 renderQueueId
 			#endif
 		);
@@ -581,11 +597,11 @@ namespace OgreOggSound
 		 */
 		virtual void _notifyAttached(
 			Ogre::Node* node
-			#if OGRE_VERSION_MAJOR != 2
+			#if !AV_OGRE_NEXT_VERSION
 			, bool isTagPoint = false
 			#endif
 		);
-		#if OGRE_VERSION_MAJOR != 2
+		#if !AV_OGRE_NEXT_VERSION
 		/** Notifys object its been moved
 		@remarks
 			Overridden from MovableObject.
@@ -596,7 +612,7 @@ namespace OgreOggSound
 		 */
 		virtual void _updateRenderQueue(Ogre::RenderQueue *queue, Ogre::Camera *camera, const Ogre::Camera *lodCamera);
 		#endif
-		#if OGRE_VERSION_MAJOR != 2
+		#if !AV_OGRE_NEXT_VERSION
 		/** Renderable callback
 		@remarks
 			Overridden function from MovableObject.
@@ -609,6 +625,8 @@ namespace OgreOggSound
 			Initialises all the source objects states ready for playback.
 		 */
 		void _initSource();
+		void _updateSourceEffects();
+		Playback& _playback() const;
 		/** Stores the current play position of the sound
 		@remarks
 			Only for static sounds at present so that when re-activated it begins 
@@ -644,6 +662,21 @@ namespace OgreOggSound
 		 */
 		virtual bool _queryBufferInfo() = 0;		
 		
+		/** Returns the OpenAL enum value for a format name.
+		@remarks
+			Returns AL_NONE if the format is not supported and clears any
+			error raised by the failed query, so it cannot be mistaken for
+			a failure of a later OpenAL call.
+		 */
+		static ALenum _queryFormat(const char* name);
+
+		/** Reads an entire data stream into memory.
+		@remarks
+			stb_vorbis needs the whole Ogg stream in memory and does not
+			provide custom IO callbacks. The data must be kept alive for as
+			long as the decoder is open.
+		 */
+		static void _readAll(const Ogre::DataStreamPtr& stream, std::vector<unsigned char>& out);
 		/**
 		 * Variables used to fade sound
 		 */
@@ -656,7 +689,6 @@ namespace OgreOggSound
 
 		// Ogre resource stream pointer
 		Ogre::DataStreamPtr mAudioStream;
-		ov_callbacks mOggCallbacks;
 
 		SoundListener* mSoundListener;	// Callback object
 		size_t mBufferSize;				// Size of audio buffer (250ms)
@@ -664,6 +696,9 @@ namespace OgreOggSound
 		/** Sound properties 
 		 */
 		ALuint mSource;					// OpenAL Source
+		bool mSourceProtected = false;
+		float mLowPassCutoff = 0.f;
+		float mReverbSend = 0.f;
 		Ogre::uint8 mPriority;			// Priority assigned to source 
 		Ogre::Vector3 mVelocity;		// 3D velocity
 		float mGain;					// Current volume
@@ -683,7 +718,7 @@ namespace OgreOggSound
 		bool mGiveUpSource;				// Flag to indicate whether sound should release its source when stopped
 		bool mStream;					// Stream flag
 		bool mSourceRelative;			// Relative position flag
-		#if OGRE_VERSION_MAJOR != 2
+		#if !AV_OGRE_NEXT_VERSION
 		bool mLocalTransformDirty;		// Transformation update flag
 		#else
 		Ogre::Vector3 mPosition;		// 3D position

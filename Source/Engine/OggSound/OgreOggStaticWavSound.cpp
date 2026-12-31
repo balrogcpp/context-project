@@ -29,6 +29,7 @@
 */
 
 #include "OgreOggStaticWavSound.h"
+#include "OgreOggPlayback.h"
 #include <string>
 #include <iostream>
 #include "OgreOggSoundManager.h"
@@ -39,17 +40,20 @@ namespace OgreOggSound
 	/*/////////////////////////////////////////////////////////////////*/
 	OgreOggStaticWavSound::OgreOggStaticWavSound(
 		const Ogre::String& name
-		#if OGRE_VERSION_MAJOR == 2
+		#if AV_OGRE_NEXT_VERSION >= 0x20000
 		, Ogre::SceneManager* scnMgr, Ogre::IdType id, Ogre::ObjectMemoryManager *objMemMgr, Ogre::uint8 renderQueueId
 		#endif
 	) : OgreOggISound(
 			name
-			#if OGRE_VERSION_MAJOR == 2
+			#if AV_OGRE_NEXT_VERSION >= 0x20000
 			, scnMgr, id, objMemMgr, renderQueueId
 			#endif
 		)
 		,mAudioName("")
 		,mPreviousOffset(0)
+		,mSampleRate(0)
+		,mChannels(0)
+		,mBitsPerSample(0)
 		{
 			mStream=false;
 			mFormatData.mFormat=0;
@@ -74,17 +78,25 @@ namespace OgreOggSound
 		int				bytesRead=0;
 		ChunkHeader		c;
 
-		// Store stream pointer
-		mAudioStream = fileStream;
-
 		// Store file name
-		mAudioName = mAudioStream->getName();
+		mAudioName = fileStream->getName();
 
 		// Allocate format structure
 		mFormatData.mFormat = OGRE_NEW_T(WaveHeader, Ogre::MEMCATEGORY_GENERAL);
 
-		// Read in "RIFF" chunk descriptor (4 bytes)
-		mAudioStream->read(mFormatData.mFormat, sizeof(WaveHeader));
+		// Read in "RIFF" chunk descriptor, size, and "WAVE" chunk descriptor (12 bytes)
+		fileStream->read(mFormatData.mFormat, 12);
+
+		// Find "fmt " chunk descriptor and size (8 bytes)
+		fileStream->read(mFormatData.mFormat->mFMT, 8);
+		while (strncmp(mFormatData.mFormat->mFMT, "fmt ", 4) != 0 && !fileStream->eof())
+		{
+			fileStream->skip(mFormatData.mFormat->mHeaderSize);
+			fileStream->read(mFormatData.mFormat->mFMT, 8);
+		}
+
+		// Read rest of WaveHeader
+		fileStream->read(&mFormatData.mFormat->mFormatTag, 16);
 
 		Ogre::String format;
 		switch(mFormatData.mFormat->mFormatTag)
@@ -125,13 +137,13 @@ namespace OgreOggSound
 		}
 
 		// Valid 'fmt '?
-		if ( strncmp(mFormatData.mFormat->mFMT, "fmt", 3) != 0 )
+		if ( strncmp(mFormatData.mFormat->mFMT, "fmt ", 4) != 0 )
 		{
 			OGRE_EXCEPT(Ogre::Exception::ERR_INTERNAL_ERROR, mAudioName + " - Invalid Format!", "OgreOggStaticWavSound::_openImpl()");
 		}
 
 		// mFormatData.mFormat: Should be 16 unless compressed ( compressed NOT supported )
-		if ( mFormatData.mFormat->mHeaderSize < 16 )
+		if ( !mFormatData.mFormat->mHeaderSize >= 16 )
 		{
 			OGRE_EXCEPT(Ogre::Exception::ERR_INTERNAL_ERROR, mAudioName + " - Compressed WAV NOT supported!", "OgreOggStaticWavSound::_openImpl()");
 		}
@@ -148,31 +160,35 @@ namespace OgreOggSound
 			OGRE_EXCEPT(Ogre::Exception::ERR_INTERNAL_ERROR, mAudioName + " - BitsPerSample NOT 8/16, unsupported format!", "OgreOggStaticWavSound::_openImpl()");
 		}
 
+		mSampleRate = mFormatData.mFormat->mSamplesPerSec;
+		mChannels = mFormatData.mFormat->mChannels;
+		mBitsPerSample = mFormatData.mFormat->mBitsPerSample;
+
 		// Calculate extra WAV header info
 		unsigned int extraBytes = mFormatData.mFormat->mHeaderSize - (sizeof(WaveHeader) - 20);
 
 		// If WAVEFORMATEXTENSIBLE read attributes
 		if (mFormatData.mFormat->mFormatTag==0xFFFE)
 		{
-			extraBytes-=static_cast<unsigned int>(mAudioStream->read(&mFormatData.mSamples, 2));
-			extraBytes-=static_cast<unsigned int>(mAudioStream->read(&mFormatData.mChannelMask, 2));
-			extraBytes-=static_cast<unsigned int>(mAudioStream->read(&mFormatData.mSubFormat, 16));
+			extraBytes-=static_cast<unsigned int>(fileStream->read(&mFormatData.mSamples, 2));
+			extraBytes-=static_cast<unsigned int>(fileStream->read(&mFormatData.mChannelMask, 2));
+			extraBytes-=static_cast<unsigned int>(fileStream->read(&mFormatData.mSubFormat, 16));
 		}
 
 		// Skip
-		mAudioStream->skip(extraBytes);
+		fileStream->skip(extraBytes);
 
 		do
 		{
 			// Read in chunk header
-			mAudioStream->read(&c, sizeof(ChunkHeader));
+			fileStream->read(&c, sizeof(ChunkHeader));
 
 			// 'data' chunk...
 			//if ( c.chunkID[0]=='d' && c.chunkID[1]=='a' && c.chunkID[2]=='t' && c.chunkID[3]=='a' )
 			if ( strncmp(c.chunkID, "data", 4) == 0 )
 			{
 				// Store byte offset of start of audio data
-				mAudioOffset = static_cast<unsigned int>(mAudioStream->tell());
+				mAudioOffset = static_cast<unsigned int>(fileStream->tell());
 
 				// Check data size
 				int fileCheck = c.length % mFormatData.mFormat->mBlockAlign;
@@ -184,20 +200,20 @@ namespace OgreOggSound
 				sound_buffer = OGRE_ALLOC_T(char, mAudioEnd-mAudioOffset, Ogre::MEMCATEGORY_GENERAL);
 
 				// Read entire sound data
-				bytesRead = static_cast<int>(mAudioStream->read(sound_buffer, mAudioEnd-mAudioOffset));
+				bytesRead = static_cast<int>(fileStream->read(sound_buffer, mAudioEnd-mAudioOffset));
 
 				// Jump out
 				break;
 			}
 			// Skip unsupported chunk...
 			else {
-				if( (mAudioStream->tell() / sizeof(ChunkHeader)) % 100000 == 0)
+				if( (fileStream->tell() / sizeof(ChunkHeader)) % 100000 == 0)
 					Ogre::LogManager::getSingleton().logMessage("OgreOggStaticWavSound::_openImpl() - Looking for 'data' chunk in: " + fileStream->getName());
 
-				mAudioStream->skip(c.length);
+				fileStream->skip(c.length);
 			}
 		}
-		while ( mAudioStream->eof() || ( strncmp(c.chunkID, "data", 4) != 0 ));
+		while ( fileStream->eof() || ( strncmp(c.chunkID, "data", 4) != 0 ));
 
 		// Create OpenAL buffer
 		alGetError();
@@ -222,7 +238,7 @@ namespace OgreOggSound
 		mPlayTime = static_cast<float>(((mAudioEnd-mAudioOffset) * 8.f) / static_cast<float>((mFormatData.mFormat->mSamplesPerSec * mFormatData.mFormat->mChannels * mFormatData.mFormat->mBitsPerSample)));
 
 		alGetError();
-		alBufferData((*mBuffers)[0], mFormat, sound_buffer, static_cast<ALsizei>(bytesRead), mFormatData.mFormat->mSamplesPerSec);
+		_playback().upload((*mBuffers)[0], mFormat, sound_buffer, static_cast<ALsizei>(bytesRead), mFormatData.mFormat->mSamplesPerSec);
 		if ( alGetError() != AL_NO_ERROR )
 		{
 			OGRE_EXCEPT(Ogre::Exception::ERR_INTERNAL_ERROR, "Unable to load audio data into buffer!", "OgreOggStaticWavSound::_openImpl()");
@@ -244,6 +260,9 @@ namespace OgreOggSound
 
 		// Set buffer
 		_setSharedProperties(buffer);
+		mSampleRate = buffer->mSampleRate;
+		mChannels = buffer->mChannels;
+		mBitsPerSample = buffer->mBitsPerSample;
 
 		// Filename
 		mAudioName = fName;
@@ -317,7 +336,7 @@ namespace OgreOggSound
 		case 4:
 			{
 				// 16-bit Quad surround
-				mFormat = alGetEnumValue("AL_FORMAT_QUAD16");
+				mFormat = _queryFormat("AL_FORMAT_QUAD16");
 				if (!mFormat) return false;
 
 				// Queue 250ms of audio data
@@ -330,7 +349,7 @@ namespace OgreOggSound
 		case 6:
 			{
 				// 16-bit 5.1 surround
-				mFormat = alGetEnumValue("AL_FORMAT_51CHN16");
+				mFormat = _queryFormat("AL_FORMAT_51CHN16");
 				if (!mFormat) return false;
 
 				// Queue 250ms of audio data
@@ -343,7 +362,7 @@ namespace OgreOggSound
 		case 7:
 			{
 				// 16-bit 7.1 surround
-				mFormat = alGetEnumValue("AL_FORMAT_61CHN16");
+				mFormat = _queryFormat("AL_FORMAT_61CHN16");
 				if (!mFormat) return false;
 
 				// Queue 250ms of audio data
@@ -356,7 +375,7 @@ namespace OgreOggSound
 		case 8:
 			{
 				// 16-bit 8.1 surround
-				mFormat = alGetEnumValue("AL_FORMAT_71CHN16");
+				mFormat = _queryFormat("AL_FORMAT_71CHN16");
 				if (!mFormat) return false;
 
 				// Queue 250ms of audio data
@@ -419,11 +438,7 @@ namespace OgreOggSound
 			// Validity check
 			if ( mSource != AL_NONE )
 			{
-				// Need to stop sound BEFORE unqueuing
-				alSourceStop(mSource);
-
-				// Unqueue buffer
-				alSourcei(mSource, AL_BUFFER, 0);
+				_playback().clear(mSource);
 			}
 
 			// Attach new source
@@ -462,7 +477,7 @@ namespace OgreOggSound
 		if ( mPlayPosChanged )
 			setPlayPosition(mPlayPos);
 
-		alSourcePlay(mSource);
+		_playback().play(mSource);
 		mState = SS_PLAYING;
 
 		// Notify listener
@@ -475,8 +490,7 @@ namespace OgreOggSound
 
 		if ( mSource==AL_NONE ) return;
 
-		alSourceStop(mSource);
-		alSourceRewind(mSource);
+		_playback().stop(mSource);
 		mState = SS_STOPPED;
 		mPreviousOffset = 0;
 
@@ -497,15 +511,14 @@ namespace OgreOggSound
 	{
 		mLoop = loop;
 
+		// mLoop is applied when a source is attached; no need to warn here.
 		if(mSource != AL_NONE)
 		{
-			alSourcei(mSource, AL_LOOPING, loop);
+			_playback().loop(mSource, loop);
 
 			if ( alGetError() != AL_NO_ERROR )
 				OGRE_LOG_ERROR("OgreOggStaticWavSound::loop() - Unable to set looping status!");
 		}
-		else
-			Ogre::LogManager::getSingleton().logMessage("OgreOggStaticWavSound::loop() - No source attached to sound!");
 	}
 	/*/////////////////////////////////////////////////////////////////*/
 	void OgreOggStaticWavSound::_updateAudioBuffers()
@@ -529,7 +542,7 @@ namespace OgreOggSound
 			ALint bytes=0;
 
 			// Use byte offset to work out current position
-			alGetSourcei(mSource, AL_BYTE_OFFSET, &bytes);
+			bytes = static_cast<ALint>(_playback().offset(mSource, AL_BYTE_OFFSET));
 
 			// Has the audio looped?
 			if ( mPreviousOffset>bytes )

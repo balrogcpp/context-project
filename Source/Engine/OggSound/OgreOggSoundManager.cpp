@@ -29,8 +29,11 @@
 */
 
 #include "OgreOggSoundManager.h"
+#include "OgreOggPlayback.h"
 #include "OgreOggSound.h"
 
+#include <algorithm>
+#include <cmath>
 #include <string>
 #include <sstream>
 
@@ -65,7 +68,8 @@ namespace OgreOggSound
 
 	/*/////////////////////////////////////////////////////////////////*/
 	OgreOggSoundManager::OgreOggSoundManager() :
-		mOrigVolume(1.f)
+		mPlayback(new Playback)
+		,mOrigVolume(1.f)
 		,mDevice(0)
 		,mContext(0)
 		,mListener(0)
@@ -148,10 +152,8 @@ namespace OgreOggSound
 		mShuttingDown = true;
 		if ( mUpdateThread )
 		{
-#ifndef __APPLE__
 			mUpdateThread->join();
 			OGRE_FREE(mUpdateThread, Ogre::MEMCATEGORY_GENERAL);
-#endif
 			mUpdateThread = 0;
 			mShuttingDown=false;
 		}
@@ -200,6 +202,7 @@ namespace OgreOggSound
 		}
 
 		_releaseAll();
+		mPlayback.reset();
 
 		if ( mRecorder ) { OGRE_DELETE_T(mRecorder, OgreOggSoundRecord, Ogre::MEMCATEGORY_GENERAL); mRecorder=0; }
 
@@ -210,14 +213,14 @@ namespace OgreOggSound
 		mDevice=0;
 
 		// trying to make sure the scene manager is still there
-		#if OGRE_VERSION_MAJOR != 2
+		#if !AV_OGRE_NEXT_VERSION
 		if ( mListener && !Ogre::Root::getSingleton().getSceneManagers().empty())
 		#else
 		if ( mListener )
 		#endif
 		{
 			Ogre::SceneManager* s = mListener->getSceneManager();
-			s->destroyAllMovableObjectsByType("OgreOggISound");
+			s->destroyAllMovableObjectsByType(MOT_OGG_ISOUND);
 		}
 		_destroyListener();
 	}
@@ -239,25 +242,41 @@ namespace OgreOggSound
 
 		// Get an internal list of audio device strings
 		_enumDevices();
+		if (!mDeviceStrings)
+			Ogre::LogManager::getSingleton().logMessage("OgreOggSoundManager::init() - Audio device enumeration not available");
 
 		int majorVersion;
 		int minorVersion;
 
 		// Version Info
-        alcGetIntegerv(NULL, ALC_MINOR_VERSION, sizeof(minorVersion), &minorVersion);
-        ALCenum error = alcGetError(NULL);
+		ALCdevice* device;
+#if OGRE_PLATFORM == OGRE_PLATFORM_WIN32
+		device = NULL;
+#else
+		device = alcOpenDevice(NULL);
+		if (!device)
+		{
+			OGRE_LOG_ERROR("OgreOggSoundManager::init() - Unable to open audio device");
+			return false;
+		}
+#endif
+        alcGetIntegerv(device, ALC_MINOR_VERSION, sizeof(minorVersion), &minorVersion);
+        ALCenum error = alcGetError(device);
         if (error != ALC_NO_ERROR)
 		{
 			OGRE_LOG_ERROR("Unable to get OpenAL Minor Version number");
 			return false;
 		}
-		alcGetIntegerv(NULL, ALC_MAJOR_VERSION, sizeof(majorVersion), &majorVersion);
-		error = alcGetError(NULL);
+		alcGetIntegerv(device, ALC_MAJOR_VERSION, sizeof(majorVersion), &majorVersion);
+		error = alcGetError(device);
         if (error != ALC_NO_ERROR)
 		{
 			OGRE_LOG_ERROR("Unable to get OpenAL Major Version number");
 			return false;
 		}
+#if OGRE_PLATFORM != OGRE_PLATFORM_WIN32
+		alcCloseDevice(device);
+#endif
 
 		/*
 		** OpenAL versions prior to 1.0 DO NOT support device enumeration, so we
@@ -292,17 +311,17 @@ namespace OgreOggSound
 		}
 		
 		if (!deviceInList)
-			Ogre::LogManager::getSingleton().logMessage("Choosing: \"" + Ogre::String(mDeviceStrings) + "\" (Default device)");
+			Ogre::LogManager::getSingleton().logMessage("Choosing: \"" + Ogre::String(mDeviceStrings ? mDeviceStrings : "default") + "\" (Default device)");
 		else
 			Ogre::LogManager::getSingleton().logMessage("Choosing: \"" + Ogre::String(deviceName) + "\"");
 
 #if OGGSOUND_HAVE_EFX
-        ALint attribs[2] = {ALC_MAX_AUXILIARY_SENDS, 4};
-#else
-        ALint attribs[1] = {4};
+		ALint attribs[3] = {ALC_MAX_AUXILIARY_SENDS, 4, 0};
+		if (alcIsExtensionPresent(mDevice, "ALC_EXT_EFX"))
+			mContext = alcCreateContext(mDevice, attribs);
 #endif
-
-		mContext = alcCreateContext(mDevice, attribs);
+		if (!mContext)
+			mContext = alcCreateContext(mDevice, nullptr);
 		if (!mContext)
 		{
 			OGRE_LOG_ERROR("OgreOggSoundManager::init() - Unable to create a context");
@@ -326,7 +345,7 @@ namespace OgreOggSound
 		// If no manager specified - grab first one 
 		if ( !scnMgr )
 		{
-			#if OGRE_VERSION_MAJOR != 2
+			#if !AV_OGRE_NEXT_VERSION
 			auto& inst = Ogre::Root::getSingletonPtr()->getSceneManagers();
 			if ( !inst.empty() )
 				mSceneMgr = inst.begin()->second;
@@ -423,9 +442,14 @@ namespace OgreOggSound
 	/*/////////////////////////////////////////////////////////////////*/
 	const Ogre::StringVector OgreOggSoundManager::getDeviceList() const
 	{
-		const ALCchar* deviceList = mDeviceStrings;
-
 		Ogre::StringVector deviceVector;
+
+		// alcGetString() returns NULL when no device string is available,
+		// which is the case on headless systems without an audio device.
+		if (!mDeviceStrings)
+			return deviceVector;
+
+		const ALCchar* deviceList = mDeviceStrings;
 		/*
 		** The list returned by the call to alcGetString has the names of the
 		** devices seperated by NULL characters and the list is terminated by
@@ -517,10 +541,10 @@ namespace OgreOggSound
 		try
 		{
 			sound = static_cast<OgreOggISound*>(
-			#if OGRE_VERSION_MAJOR == 2
-				scnMgr->createMovableObject( OgreOggSoundFactory::FACTORY_TYPE_NAME, &(scnMgr->_getEntityMemoryManager(Ogre::SCENE_DYNAMIC)), &params )
+			#if AV_OGRE_NEXT_VERSION >= 0x20000
+				scnMgr->createMovableObject( MOT_OGG_ISOUND, &(scnMgr->_getEntityMemoryManager(Ogre::SCENE_DYNAMIC)), &params )
 			#else
-				scnMgr->createMovableObject( name, OgreOggSoundFactory::FACTORY_TYPE_NAME, &params )
+				scnMgr->createMovableObject( name, MOT_OGG_ISOUND, &params )
 			#endif
 			);
 		}
@@ -539,7 +563,7 @@ namespace OgreOggSound
 
 	/*/////////////////////////////////////////////////////////////////*/
 	OgreOggISound* OgreOggSoundManager::_createSoundImpl(	const Ogre::String& name,
-															#if OGRE_VERSION_MAJOR == 2
+															#if AV_OGRE_NEXT_VERSION >= 0x20000
 															Ogre::IdType id,
 															#endif
 															const Ogre::String& file,
@@ -557,14 +581,14 @@ namespace OgreOggSound
 			return 0;
 		}
 
-#if OGRE_VERSION_MAJOR == 2
+#if AV_OGRE_NEXT_VERSION >= 0x20000
 		auto scnMgr = mSceneMgr;
 #endif
 		if ( file == "BUFFER" )
 		{
 			sound = OGRE_NEW_T(OgreOggStreamBufferSound, Ogre::MEMCATEGORY_GENERAL)(
 				name
-				#if OGRE_VERSION_MAJOR == 2
+				#if AV_OGRE_NEXT_VERSION >= 0x20000
 				, scnMgr, Ogre::Id::generateNewId<Ogre::MovableObject>(), &(scnMgr->_getEntityMemoryManager(Ogre::SCENE_DYNAMIC)), 0
 				#endif
 			);
@@ -585,19 +609,19 @@ namespace OgreOggSound
 
 			return sound;
 		}
-		else if	( file.find(".ogg") != file.npos || file.find(".OGG") != file.npos )
+		else if	( Ogre::StringUtil::endsWith(file, ".ogg", true) )
 		{
 			if(stream)
 				sound = OGRE_NEW_T(OgreOggStreamSound, Ogre::MEMCATEGORY_GENERAL)(
 					name
-					#if OGRE_VERSION_MAJOR == 2
+					#if AV_OGRE_NEXT_VERSION >= 0x20000
 					, scnMgr, Ogre::Id::generateNewId<Ogre::MovableObject>(), &(scnMgr->_getEntityMemoryManager(Ogre::SCENE_DYNAMIC)), 0
 					#endif
 				);
 			else
 				sound = OGRE_NEW_T(OgreOggStaticSound, Ogre::MEMCATEGORY_GENERAL)(
 					name
-					#if OGRE_VERSION_MAJOR == 2
+					#if AV_OGRE_NEXT_VERSION >= 0x20000
 					, scnMgr, Ogre::Id::generateNewId<Ogre::MovableObject>(), &(scnMgr->_getEntityMemoryManager(Ogre::SCENE_DYNAMIC)), 0
 					#endif
 				);
@@ -635,19 +659,19 @@ namespace OgreOggSound
 #endif
 			return sound;
 		}
-		else if	( file.find(".wav") != file.npos || file.find(".WAV") != file.npos )
+		else if	( Ogre::StringUtil::endsWith(file, ".wav", true) )
 		{
 			if(stream)
 				sound = OGRE_NEW_T(OgreOggStreamWavSound, Ogre::MEMCATEGORY_GENERAL)(
 					name
-					#if OGRE_VERSION_MAJOR == 2
+					#if AV_OGRE_NEXT_VERSION >= 0x20000
 					, scnMgr, Ogre::Id::generateNewId<Ogre::MovableObject>(), &(scnMgr->_getEntityMemoryManager(Ogre::SCENE_DYNAMIC)), 0
 					#endif
 				);
 			else
 				sound = OGRE_NEW_T(OgreOggStaticWavSound, Ogre::MEMCATEGORY_GENERAL)(
 					name
-					#if OGRE_VERSION_MAJOR == 2
+					#if AV_OGRE_NEXT_VERSION >= 0x20000
 					, scnMgr, Ogre::Id::generateNewId<Ogre::MovableObject>(), &(scnMgr->_getEntityMemoryManager(Ogre::SCENE_DYNAMIC)), 0
 					#endif
 				);
@@ -695,7 +719,7 @@ namespace OgreOggSound
 	/*/////////////////////////////////////////////////////////////////*/
 	OgreOggListener* OgreOggSoundManager::_createListener()
 	{
-		#if OGRE_VERSION_MAJOR == 2
+		#if AV_OGRE_NEXT_VERSION >= 0x20000
 		OgreOggListener* l = OGRE_NEW_T(OgreOggListener, Ogre::MEMCATEGORY_GENERAL)(Ogre::Id::generateNewId<Ogre::MovableObject>(), mSceneMgr, &(mSceneMgr->_getEntityMemoryManager(Ogre::SCENE_DYNAMIC)), 0 );
 		#else
 		OgreOggListener* l = OGRE_NEW_T(OgreOggListener, Ogre::MEMCATEGORY_GENERAL)(mSceneMgr);
@@ -748,6 +772,66 @@ namespace OgreOggSound
 		_destroyAllSoundsImpl();
 	}
 
+
+	/*/////////////////////////////////////////////////////////////////*/
+	bool OgreOggSoundManager::playTogether(const std::vector<OgreOggISound*>& sounds)
+	{
+#if OGGSOUND_THREADED
+		OGRE_WQ_LOCK_MUTEX(mMutex);
+#endif
+		if (sounds.empty()) return false;
+
+		// Check the whole group before moving sources. Never steal an active
+		// voice or queue part of a group for a later mixer callback.
+		std::vector<OgreOggISound*> pending;
+		for (auto it = sounds.begin(); it != sounds.end(); ++it)
+		{
+			auto* sound = *it;
+			if (!sound || sound->mStream || !sound->mBuffers || sound->mBuffers->empty()
+				|| !sound->mBuffers->front() || sound->isPlaying() || sound->getState() == SS_DESTROYED
+				|| std::find(sounds.begin(), it, sound) != it)
+				return false;
+			if (sound->getSource() == AL_NONE)
+				pending.push_back(sound);
+		}
+
+		std::vector<OgreOggISound*> reusable;
+		for (auto* active : mActiveSounds)
+		{
+			if (mSourcePool.size() + reusable.size() >= pending.size()) break;
+			if (active->isStopped() && std::find(sounds.begin(), sounds.end(), active) == sounds.end())
+				reusable.push_back(active);
+		}
+		if (mSourcePool.size() + reusable.size() < pending.size()) return false;
+
+		std::vector<ALuint> sources;
+		sources.reserve(sounds.size());
+		for (auto* stopped : reusable)
+			_releaseSoundSource(stopped);
+		for (auto* sound : pending)
+			_requestSoundSource(sound, false);
+		for (auto* sound : sounds)
+		{
+			if (sound->mPlayPosChanged)
+				sound->setPlayPosition(sound->mPlayPos);
+			sources.push_back(sound->getSource());
+		}
+
+		alGetError();
+		mPlayback->play(static_cast<ALsizei>(sources.size()), sources.data());
+		if (alGetError() != AL_NO_ERROR)
+		{
+			for (auto* sound : pending)
+				_releaseSoundSource(sound);
+			return false;
+		}
+
+		for (auto* sound : sounds)
+			sound->mState = SS_PLAYING;
+		for (auto* sound : sounds)
+			if (sound->mSoundListener) sound->mSoundListener->soundPlayed(sound);
+		return true;
+	}
 
 	/*/////////////////////////////////////////////////////////////////*/
 	void OgreOggSoundManager::stopAllSounds()
@@ -888,11 +972,11 @@ namespace OgreOggSound
 			ActiveList::const_iterator end(mActiveSounds.end()); 
 			while ( i != end )
 			{
-				(*i)->update(fTime);
-				(*i)->_updateAudioBuffers();
+				auto* sound = *i++;
+				sound->update(fTime);
+				sound->_updateAudioBuffers();
 				// Update recorder
 				if ( mRecorder ) mRecorder->_updateRecording();
-				++i;
 			}
 		}
 
@@ -973,262 +1057,89 @@ namespace OgreOggSound
 	}
 
 	/*/////////////////////////////////////////////////////////////////*/
-	struct OgreOggSoundManager::_sortNearToFar
+	bool OgreOggSoundManager::_requestSoundSource(OgreOggISound* sound, bool queueIfBusy)
 	{
-		_sortNearToFar(const Ogre::Vector3 & listenerPos) : mListenerPos(listenerPos) { }
-
-		bool operator()(OgreOggISound*& sound1, OgreOggISound*& sound2)
-		{
-			if ( !sound1->isMono() ) return false;
-
-			// Check sort order
-			if ( !sound1->isMono() && sound2->isMono() ) return false;
-
-			const Ogre::Real d1 = OgreOggSoundManager::_calculateDistanceToListener(sound1, mListenerPos);
-			const Ogre::Real d2 = OgreOggSoundManager::_calculateDistanceToListener(sound2, mListenerPos);
-
-			if ( d1<d2 )	return true;
-			if ( d1>d2 )	return false;
-
-			// Equal - don't sort
-			return false;
-		}
-
-		private:
-			Ogre::Vector3 mListenerPos;
-	};
-
-	/*/////////////////////////////////////////////////////////////////*/
-	struct OgreOggSoundManager::_sortFarToNear
-	{
-		_sortFarToNear(const Ogre::Vector3 & listenerPos) : mListenerPos(listenerPos) { }
-
-		bool operator()(OgreOggISound*& sound1, OgreOggISound*& sound2)
-		{
-			if ( !sound1->isMono() ) return false;
-
-			// Check sort order
-			if ( !sound1->isMono() && sound2->isMono() ) return true;
-
-			const Ogre::Real d1 = OgreOggSoundManager::_calculateDistanceToListener(sound1, mListenerPos);
-			const Ogre::Real d2 = OgreOggSoundManager::_calculateDistanceToListener(sound2, mListenerPos);
-
-			if ( d1>d2 )	return true;
-			if ( d1<d2 )	return false;
-
-			// Equal - don't sort
-			return false;
-		}
-
-		private:
-
-			Ogre::Vector3 mListenerPos;
-	};
-
-	/*/////////////////////////////////////////////////////////////////*/
-	bool OgreOggSoundManager::_requestSoundSource(OgreOggISound* sound)
-	{
-		// Does sound need a source?
 		if (!sound) return false;
+		if (sound->getSource() != AL_NONE) return true;
 
-		if (sound->getSource()!=AL_NONE) return true;
-		
-		ALuint src = AL_NONE;
-
-		// If there are still sources available
-		// Pop next available off list
-		if ( !mSourcePool.empty() )
+		if (mSourcePool.empty())
 		{
-			// Get next available source
-			src = static_cast<ALuint>(mSourcePool.back());
-			// Remove from available list
-			mSourcePool.pop_back();
-			// Set sounds source
-			sound->setSource(src);
-			// Remove from reactivate list if reactivating..
-			if ( !mSoundsToReactivate.empty() )
+			// A stopped sound can always relinquish its source, even if protected.
+			OgreOggISound* victim = nullptr;
+			for (auto* active : mActiveSounds)
 			{
-				ActiveList::iterator rIter=mSoundsToReactivate.begin(); 
-				while ( rIter!=mSoundsToReactivate.end() )
+				if (active->isStopped())
 				{
-					if ( (*rIter)==sound )
-						rIter = mSoundsToReactivate.erase(rIter);
-					else
-						++rIter;
+					victim = active;
+					break;
 				}
-			}
-			// Add new sound to active list
-			mActiveSounds.push_back(sound);
-			return true;
-		}
-		// All sources in use
-		// Re-use an active source
-		// Use either a non-playing source or a lower priority source
-		else
-		{
-			// Get iterator for list
-			ActiveList::iterator iter = mActiveSounds.begin();
-
-			// Search for a stopped sound
-			while ( iter!=mActiveSounds.end() )
-			{
-				// Find a stopped sound - reuse its source
-				if ( (*iter)->isStopped() )
-				{
-					ALuint src = (*iter)->getSource();
-					// Remove source
-					(*iter)->setSource(AL_NONE);
-					// Attach source to new sound
-					sound->setSource(src);
-					// Add new sound to active list
-					mActiveSounds.erase(iter);
-					// Add new sound to active list
-					mActiveSounds.push_back(sound);
-					// Return success
-					return true;
-				}
-				else
-					++iter;
+				if (!active->isSourceProtected() && active->getPriority() < sound->getPriority()
+					&& (!victim || active->getPriority() < victim->getPriority()))
+					victim = active;
 			}
 
-			// Check priority...
-			iter = mActiveSounds.begin();
-
-			// Search for a lower priority sound
-			while ( iter!=mActiveSounds.end() )
+			// Distance only applies to spatial sounds. Music and other 2D
+			// sounds need not have a parent node, even with an attached listener.
+			if (!victim && mListener && mListener->getParentSceneNode()
+				&& !sound->is3Ddisabled() && sound->getParentSceneNode())
 			{
-				// Find a stopped sound - reuse its source
-				if ( (*iter)->getPriority()<sound->getPriority() )
+				const auto& pos = mListener->getParentSceneNode()->_getDerivedPosition();
+				auto distance = _calculateDistanceToListener(sound, pos);
+				for (auto* active : mActiveSounds)
 				{
-					ALuint src = (*iter)->getSource();
-
-					if ((*iter)->getState() != SS_DESTROYED)
+					if (active->isSourceProtected() || active->getPriority() > sound->getPriority()
+						|| active->is3Ddisabled() || !active->isMono() || !active->getParentSceneNode())
+						continue;
+					auto candidate = _calculateDistanceToListener(active, pos);
+					if (candidate > distance)
 					{
-						// Pause sounds
-						(*iter)->pause();
+						victim = active;
+						distance = candidate;
 					}
-
-					// Remove source
-					(*iter)->setSource(AL_NONE);
-					// Attach source to new sound
-					sound->setSource(src);
-
-					// Add to reactivate list
-					if ((*iter)->getState() != SS_DESTROYED)
-					{
-						mSoundsToReactivate.push_back((*iter));
-					}
-
-					// Remove relinquished sound from active list
-					mActiveSounds.erase(iter);
-					// Add new sound to active list
-					mActiveSounds.push_back(sound);
-					// Return success
-					return true;
-				}
-				else
-					++iter;
-			}
-
-			if (mListener && mListener->getParentSceneNode())
-			{
-				const Ogre::Vector3 listenerPos(mListener->getParentSceneNode()->getPosition());
-
-				// Sort list by distance
-				mActiveSounds.sort(_sortFarToNear(listenerPos));
-
-				// Lists should be sorted:	Active-->furthest to Nearest
-				//							Reactivate-->Nearest to furthest
-				OgreOggISound* snd1 = mActiveSounds.front();
-
-				// Sort by distance
-				const Ogre::Real d1 = _calculateDistanceToListener(snd1, listenerPos);
-				const Ogre::Real d2 = _calculateDistanceToListener(sound, listenerPos);
-
-				// Needs swapping?
-				if ( d1>d2 )
-				{
-					ALuint src = snd1->getSource();
-
-					if (snd1->getState() != SS_DESTROYED)
-					{
-						// Pause sounds
-						snd1->pause();
-						snd1->_markPlayPosition();
-					}
-
-					// Remove source
-					snd1->setSource(AL_NONE);
-					// Attach source to new sound
-					sound->setSource(src);
-					sound->_recoverPlayPosition();
-
-					// Add to reactivate list
-					if (snd1->getState() != SS_DESTROYED)
-					{
-						mSoundsToReactivate.push_back(snd1);
-					}
-
-					// Remove relinquished sound from active list
-					mActiveSounds.erase(mActiveSounds.begin());					 
-					// Add new sound to active list
-					mActiveSounds.push_back(sound);
-					// Return success
-					return true;
 				}
 			}
+
+			if (!victim)
+			{
+				if (queueIfBusy && std::find(mWaitingSounds.begin(), mWaitingSounds.end(), sound) == mWaitingSounds.end()
+					&& std::find(mSoundsToReactivate.begin(), mSoundsToReactivate.end(), sound) == mSoundsToReactivate.end())
+					mWaitingSounds.push_back(sound);
+				return false;
+			}
+
+			if (victim->isPlaying())
+			{
+				victim->_pauseImpl();
+				victim->_markPlayPosition();
+				mSoundsToReactivate.push_back(victim);
+			}
+			_releaseSoundSource(victim);
 		}
 
-		// If no opportunity to grab a source add to queue
-		if ( !mWaitingSounds.empty() )
-		{
-			// Check not already in list
-			for ( ActiveList::iterator iter=mWaitingSounds.begin(); iter!=mWaitingSounds.end(); ++iter )
-				if ( (*iter)==sound )
-					return false;
-		}
-
-		// Add to list
-		mWaitingSounds.push_back(sound);
-
-		// Uh oh - won't be played
-		return false;
-	}	  
+		sound->setSource(mSourcePool.back());
+		mSourcePool.pop_back();
+		if (sound->getState() == SS_PAUSED)
+			sound->_recoverPlayPosition();
+		mWaitingSounds.remove(sound);
+		mSoundsToReactivate.remove(sound);
+		mActiveSounds.push_back(sound);
+		return true;
+	}
 
 	/*/////////////////////////////////////////////////////////////////*/
 	bool OgreOggSoundManager::_releaseSoundSource(OgreOggISound* sound)
 	{
 		if (!sound) return false;
 
-		if (sound->getSource() == AL_NONE) return true;
-
-		// Get source
-		ALuint src = sound->getSource();
-
-		// Valid source?
-		if(src != AL_NONE)
+		const ALuint src = sound->getSource();
+		if (src != AL_NONE)
 		{
-			// Detach source from sound
 			sound->setSource(AL_NONE);
-
-			// Make source available
 			mSourcePool.push_back(src);
-
-			// Remove from actives list
-			ActiveList::iterator iter = mActiveSounds.begin();
-			while ( iter != mActiveSounds.end() )
-			{
-				// Find sound in actives list
-				if ( (*iter) == sound )
-					iter = mActiveSounds.erase(iter);
-				else
-					++iter;
-			}
-			return true;
+			mActiveSounds.remove(sound);
 		}
-
-		return false;
-	}	 	
+		return true;
+	}
 
 	/*/////////////////////////////////////////////////////////////////*/
 	OgreOggSoundRecord* OgreOggSoundManager::createRecorder()
@@ -1260,6 +1171,73 @@ namespace OgreOggSound
 			}
 		}
 		return mRecordDeviceList;
+	}
+
+	bool OgreOggSoundManager::enableSourceEffects()
+	{
+		if (!mContext) return false;
+		if (mSourceEffectsEnabled) return true;
+#if OGGSOUND_USE_MOJOAL
+		// Native buffers cannot be read back. Start tracking PCM before
+		// sounds are loaded so a later filter change can remain seamless.
+		if (!mSoundMap.empty()) return false;
+		mSourceEffectsEnabled = mPlayback->enableEffects();
+#elif OGGSOUND_HAVE_EFX
+		if (!mEFXSupport || !mNumSendsPerSource || !mNumEffectSlots) return false;
+
+		// Probe the actual types. Filter and effect enums overlap, so a
+		// successful filter lookup alone cannot establish reverb support.
+		ALuint effect = AL_EFFECT_NULL;
+		alGetError();
+		alGenFilters(1, &mSourceFilter);
+		if (mSourceFilter) alFilteri(mSourceFilter, AL_FILTER_TYPE, AL_FILTER_LOWPASS);
+		alGenEffects(1, &effect);
+		if (effect)
+		{
+			alEffecti(effect, AL_EFFECT_TYPE, AL_EFFECT_REVERB);
+			alEffectf(effect, AL_REVERB_DECAY_TIME, 1.1f);
+			alEffectf(effect, AL_REVERB_GAIN, 1.f);
+		}
+		alGenAuxiliaryEffectSlots(1, &mSourceReverbSlot);
+		if (mSourceReverbSlot)
+			alAuxiliaryEffectSloti(mSourceReverbSlot, AL_EFFECTSLOT_EFFECT, effect);
+		mSourceEffectsEnabled = alGetError() == AL_NO_ERROR && effect && mSourceFilter && mSourceReverbSlot;
+		// EFX copies the effect settings into the slot.
+		if (effect) alDeleteEffects(1, &effect);
+		if (!mSourceEffectsEnabled)
+		{
+			if (mSourceReverbSlot) alDeleteAuxiliaryEffectSlots(1, &mSourceReverbSlot);
+			if (mSourceFilter) alDeleteFilters(1, &mSourceFilter);
+			mSourceReverbSlot = AL_EFFECTSLOT_NULL;
+			mSourceFilter = AL_FILTER_NULL;
+		}
+#endif
+		return mSourceEffectsEnabled;
+	}
+
+	void OgreOggSoundManager::_applySourceEffects(ALuint source, float cutoff, float send)
+	{
+		if (!mSourceEffectsEnabled) return;
+#if OGGSOUND_USE_MOJOAL
+		mPlayback->effects(source, cutoff, send);
+#elif OGGSOUND_HAVE_EFX
+#if OGGSOUND_THREADED
+		OGRE_WQ_LOCK_MUTEX(mMutex);
+#endif
+		// EFX copies filter parameters on attachment. Reuse one filter to
+		// set independent direct and wet paths, including on pooled sources.
+		// Approximate the one-pole response at the 5 kHz HF reference.
+		if (cutoff > 0.f || send > 0.f)
+		{
+			const float hf = cutoff > 0.f ? cutoff / std::hypot(cutoff, 5000.f) : 1.f;
+			alFilterf(mSourceFilter, AL_LOWPASS_GAINHF, hf);
+		}
+		if (cutoff > 0.f) alFilterf(mSourceFilter, AL_LOWPASS_GAIN, 1.f);
+		alSourcei(source, AL_DIRECT_FILTER, cutoff > 0.f ? mSourceFilter : AL_FILTER_NULL);
+		if (send > 0.f) alFilterf(mSourceFilter, AL_LOWPASS_GAIN, send);
+		alSource3i(source, AL_AUXILIARY_SEND_FILTER, send > 0.f ? mSourceReverbSlot : AL_EFFECTSLOT_NULL,
+		           0, send > 0.f ? mSourceFilter : AL_FILTER_NULL);
+#endif
 	}
 
 #if OGGSOUND_HAVE_EFX
@@ -2642,7 +2620,7 @@ namespace OgreOggSound
 		while (b != mSharedBuffers.end())
 		{
 			if ( b->second->mRefCount>0 )
-				alDeleteBuffers(1, &b->second->mAudioBuffer);
+				mPlayback->destroy(b->second->mAudioBuffer);
 			OGRE_FREE(b->second, Ogre::MEMCATEGORY_GENERAL);
 			++b;
 		}
@@ -2657,17 +2635,37 @@ namespace OgreOggSound
 	}
 
 	/*/////////////////////////////////////////////////////////////////*/
+	void OgreOggSoundManager::_stopSoundImpl(OgreOggISound* sound)
+	{
+		if (!sound) return;
+		mPausedSounds.remove(sound);
+		if (sound->getSource() != AL_NONE)
+		{
+			sound->_stopImpl();
+			return;
+		}
+
+		// A queued voice has no source, so the backend stop would be a no-op.
+		mWaitingSounds.remove(sound);
+		mSoundsToReactivate.remove(sound);
+		sound->mState = SS_STOPPED;
+		sound->mPlayPosChanged = false;
+		sound->mPlayPos = 0.f;
+	}
+
 	void OgreOggSoundManager::_stopAllSoundsImpl()
 	{
-		if (mActiveSounds.empty()) return;
-
-		for (ActiveList::const_iterator iter=mActiveSounds.begin(); iter!=mActiveSounds.end(); ++iter)
+		while (!mWaitingSounds.empty())
+			_stopSoundImpl(mWaitingSounds.front());
+		while (!mSoundsToReactivate.empty())
+			_stopSoundImpl(mSoundsToReactivate.front());
+		mPausedSounds.clear();
+		for (auto it = mActiveSounds.begin(); it != mActiveSounds.end(); )
 		{
-			// If the sound was destroyed then we're not allowed to modify its state so don't bother trying to stop it.
-			if ((*iter)->getState() != SS_DESTROYED)
-			{
-				(*iter)->_stopImpl();
-			}
+			// Stopping can release the current source.
+			auto* sound = *it++;
+			if (sound->getState() != SS_DESTROYED)
+				sound->_stopImpl();
 		}
 	}
 
@@ -2753,7 +2751,7 @@ namespace OgreOggSound
 		// If requested to preBuffer - grab free source and init
 		if (prebuffer)
 		{
-			if ( !_requestSoundSource(sound) )
+			if ( !_requestSoundSource(sound, false) )
 			{
 				OGRE_LOG_ERROR("OgreOggSoundManager::_loadSoundImpl() - Failed to preBuffer sound: " + sound->getName());
 			}
@@ -2763,62 +2761,10 @@ namespace OgreOggSound
 	/*/////////////////////////////////////////////////////////////////*/
 	void OgreOggSoundManager::_removeFromLists(OgreOggSound::OgreOggISound *sound)
 	{
-		// Remove from reactivate list
-		if ( !mSoundsToReactivate.empty() )
-		{
-			// Remove ALL referneces to this sound..
-			ActiveList::iterator iter=mSoundsToReactivate.begin(); 
-			while ( iter!=mSoundsToReactivate.end() )
-			{
-				if ( sound==(*iter) )
-					iter=mSoundsToReactivate.erase(iter);
-				else
-					++iter;
-			}
-		}
-
-		/** paused sound list - created by a call to pauseAllSounds()
-		*/
-		if ( !mPausedSounds.empty() )
-		{
-			// Remove ALL referneces to this sound..
-			ActiveList::iterator iter=mPausedSounds.begin(); 
-			while ( iter!=mPausedSounds.end() )
-			{
-				if ( sound==(*iter) )
-					iter=mPausedSounds.erase(iter);
-				else
-					++iter;
-			}
-		}
-		/** Waiting sound list
-		*/
-		if ( !mWaitingSounds.empty() )
-		{
-			// Remove ALL referneces to this sound..
-			ActiveList::iterator iter=mWaitingSounds.begin(); 
-			while ( iter!=mWaitingSounds.end() )
-			{
-				if ( sound==(*iter) )
-					iter=mWaitingSounds.erase(iter);
-				else
-					++iter;
-			}
-		}
-		/** Active sound list
-		*/
-		if ( !mActiveSounds.empty() )
-		{
-			// Remove ALL references to this sound..
-			ActiveList::iterator iter=mActiveSounds.begin(); 
-			while ( iter!=mActiveSounds.end() )
-			{
-				if ( sound==(*iter) )
-					iter=mActiveSounds.erase(iter);
-				else
-					++iter;
-			}
-		}
+		mSoundsToReactivate.remove(sound);
+		mPausedSounds.remove(sound);
+		mWaitingSounds.remove(sound);
+		mActiveSounds.remove(sound);
 	}
 
 	/*/////////////////////////////////////////////////////////////////*/
@@ -2851,7 +2797,9 @@ namespace OgreOggSound
 	{
 		if ( !sound ) return;
 
-		// Get SceneManager
+		// Release queued output and return the source before the derived
+		// destructor detaches it and loses the handle.
+		_releaseSoundSource(sound);
 		Ogre::SceneManager* s = sound->_getManager();
 		s->destroyMovableObject(sound);
 	}
@@ -2884,31 +2832,24 @@ namespace OgreOggSound
 	{
 		// Supported Formats Info
 		Ogre::LogManager::getSingleton().logMessage("Supported formats:");
-		ALenum eBufferFormat = 0;
 
-		eBufferFormat = alcGetEnumValue(mDevice, "AL_FORMAT_MONO16");
-		if(eBufferFormat)
-			Ogre::LogManager::getSingleton().logMessage(" * AL_FORMAT_MONO16 -- Monophonic Sound");
+		const auto logFormat = [](const char* name, const char* description)
+		{
+			// alGetEnumValue() raises AL_INVALID_VALUE for unknown names;
+			// clear it so a failed probe is not mistaken for a later failure.
+			alGetError();
+			const ALenum format = alGetEnumValue(name);
+			const ALenum error = alGetError();
+			if (format != AL_NONE && error == AL_NO_ERROR)
+				Ogre::LogManager::getSingleton().logMessage(Ogre::String(" * ") + name + " -- " + description);
+		};
 
-		eBufferFormat = alcGetEnumValue(mDevice, "AL_FORMAT_STEREO16");
-		if(eBufferFormat)
-			Ogre::LogManager::getSingleton().logMessage(" * AL_FORMAT_STEREO16 -- Stereo Sound");
-
-		eBufferFormat = alcGetEnumValue(mDevice, "AL_FORMAT_QUAD16");
-		if(eBufferFormat)
-			Ogre::LogManager::getSingleton().logMessage(" * AL_FORMAT_QUAD16 -- 4 Channel Sound");
-
-		eBufferFormat = alcGetEnumValue(mDevice, "AL_FORMAT_51CHN16");
-		if(eBufferFormat)
-			Ogre::LogManager::getSingleton().logMessage(" * AL_FORMAT_51CHN16 -- 5.1 Surround Sound");
-
-		eBufferFormat = alcGetEnumValue(mDevice, "AL_FORMAT_61CHN16");
-		if(eBufferFormat)
-			Ogre::LogManager::getSingleton().logMessage(" * AL_FORMAT_61CHN16 -- 6.1 Surround Sound");
-
-		eBufferFormat = alcGetEnumValue(mDevice, "AL_FORMAT_71CHN16");
-		if(eBufferFormat)
-			Ogre::LogManager::getSingleton().logMessage(" * AL_FORMAT_71CHN16 -- 7.1 Surround Sound");
+		logFormat("AL_FORMAT_MONO16", "Monophonic Sound");
+		logFormat("AL_FORMAT_STEREO16", "Stereo Sound");
+		logFormat("AL_FORMAT_QUAD16", "4 Channel Sound");
+		logFormat("AL_FORMAT_51CHN16", "5.1 Surround Sound");
+		logFormat("AL_FORMAT_61CHN16", "6.1 Surround Sound");
+		logFormat("AL_FORMAT_71CHN16", "7.1 Surround Sound");
 
 #if OGGSOUND_HAVE_EFX
 		// EFX
@@ -2959,18 +2900,9 @@ namespace OgreOggSound
 		// Unofficial OpenAL extension repository: https://github.com/openalext/openalext
 		// OpenAL Soft extensions: https://openal-soft.org/openal-extensions/
 
-		// List of extensions in log
-		std::stringstream ss;
-
-		while(*extensionList != 0)
-		{
-			ss << extensionList;
-
-			extensionList += strlen(extensionList) + 1;
-		}
-
-		// Supported Extensions Info
-		Ogre::LogManager::getSingleton().logMessage("ALC_EXTENSIONS = " + ss.str());
+		// ALC_EXTENSIONS is a single space-separated string, not a
+		// double-NUL terminated list.
+		Ogre::LogManager::getSingleton().logMessage("ALC_EXTENSIONS = " + Ogre::String(extensionList ? extensionList : ""));
 	}
 
 	/*/////////////////////////////////////////////////////////////////*/
@@ -3021,6 +2953,8 @@ namespace OgreOggSound
 		mSources.clear();
 
 #if OGGSOUND_HAVE_EFX
+		if (mSourceReverbSlot) alDeleteAuxiliaryEffectSlots(1, &mSourceReverbSlot);
+		if (mSourceFilter) alDeleteFilters(1, &mSourceFilter);
 		// clear EFX effect lists
 		if ( !mFilterList.empty() )
 		{
@@ -3110,56 +3044,14 @@ namespace OgreOggSound
 	/*/////////////////////////////////////////////////////////////////*/
 	void OgreOggSoundManager::_reactivateQueuedSoundsImpl()
 	{
-		// Pump waiting sounds first..
-		if (!mWaitingSounds.empty())
-		{
-			OgreOggISound* sound = mWaitingSounds.front();
-
-			// Grab a source
-			if ( _requestSoundSource(sound) )
-			{
-				// Play
-				sound->_playImpl();
-
-				// Remove
-				mWaitingSounds.erase(mWaitingSounds.begin());
-
-				return;
-			}
-			else
-				// Non available - quit
-				return;
-		}
-
-		// Any sounds to re-activate?
-		if (mSoundsToReactivate.empty()) return;
-
-		if (mListener && mListener->getParentSceneNode())
-		{
-			const Ogre::Vector3 listenerPos(mListener->getParentSceneNode()->getPosition());
-
-			// Sort list by distance
-			mActiveSounds.sort(_sortNearToFar(listenerPos));
-
-			// Get sound object from front of list
-			OgreOggISound* snd = mSoundsToReactivate.front();
-
-			// Check sound hasn't been stopped or destroyed whilst in list
-			if ( !snd->isPlaying() && snd->getState() != SS_DESTROYED)
-			{
-				// Try to request a source for sound
-				if (_requestSoundSource(snd))
-				{
-					// play sound
-					snd->_playImpl();
-				}
-			}
-			// Else - kick off list
-			else
-			{
-				mSoundsToReactivate.erase(mSoundsToReactivate.begin());
-			}
-		}
+		// Successful allocation removes the sound from both queues.
+		auto& queue = mWaitingSounds.empty() ? mSoundsToReactivate : mWaitingSounds;
+		if (queue.empty()) return;
+		auto* sound = queue.front();
+		if (sound->getState() == SS_DESTROYED || sound->isPlaying())
+			queue.pop_front();
+		else if (_requestSoundSource(sound, false))
+			sound->_playImpl();
 	}
 
 	/*/////////////////////////////////////////////////////////////////*/
@@ -3247,7 +3139,7 @@ namespace OgreOggSound
 				if ( f->second->mRefCount==0 )
 				{
 					// Delete buffer object
-					alDeleteBuffers(1, &f->second->mAudioBuffer);
+					mPlayback->destroy(f->second->mAudioBuffer);
 
 					// Delete struct
 					OGRE_DELETE_T(f->second, sharedAudioBuffer, Ogre::MEMCATEGORY_GENERAL);
@@ -3280,6 +3172,9 @@ namespace OgreOggSound
 
 			// Copy the shared information into the buffer so it can be passed around to every other sound that needs it.
 			parent->_getSharedProperties(buf->mBuffers, buf->mPlayTime, buf->mFormat);
+			buf->mSampleRate = parent->getSampleRate();
+			buf->mChannels = parent->getChannels();
+			buf->mBitsPerSample = parent->getBitsPerSample();
 
 			// Add to list
 			mSharedBuffers[sName] = buf;
@@ -3308,17 +3203,12 @@ namespace OgreOggSound
 		ActiveList::const_iterator i = mActiveSounds.begin();
 		while( i != mActiveSounds.end())
 		{
-			// update pos/fade
-			(*i)->update(fTime);
-
-			// Update buffers
-			(*i)->_updateAudioBuffers();
+			auto* sound = *i++;
+			sound->update(fTime);
+			sound->_updateAudioBuffers();
 
 			// Update recorder
 			if ( mRecorder ) mRecorder->_updateRecording();
-
-			// Next..
-			++i;
 		}
 
 		// Reactivate 10fps
@@ -3351,8 +3241,7 @@ namespace OgreOggSound
 			break;
 		case LQ_STOP:			
 			{ 
-				if ( hasSound(act.mSound) )
-					getSound(act.mSound)->_stopImpl(); 
+				_stopSoundImpl(getSound(act.mSound));
 			} 
 			break;
 		case LQ_REACTIVATE:		

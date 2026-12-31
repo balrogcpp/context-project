@@ -34,9 +34,6 @@
 #include "OgreOggSoundPrereqs.h"
 #include <string>
 #include <vector>
-#include "ogg/ogg.h"
-#include "vorbis/codec.h"
-#include "vorbis/vorbisfile.h"
 
 #include "OgreOggISound.h"
 
@@ -105,13 +102,13 @@ namespace OgreOggSound
 		bool isMono();
 		/** Returns the buffer sample rate
 		 */
-		unsigned int getSampleRate() { return mFormatData.mFormat->mSamplesPerSec; };
+		unsigned int getSampleRate() { return mSampleRate; };
 		/** Returns the buffer number of channels
 		 */
-		unsigned short getChannels()  { return mFormatData.mFormat->mChannels; };
+		unsigned short getChannels()  { return mChannels; };
 		/** Returns the buffer bits per sample
 		 */
-		unsigned int getBitsPerSample() { return mFormatData.mFormat->mBitsPerSample; };
+		unsigned int getBitsPerSample() { return mBitsPerSample; };
 		/** Gets the sounds file name
 		 */
 		virtual const Ogre::String& getFileName( void ) const { return mAudioName; }
@@ -128,7 +125,7 @@ namespace OgreOggSound
 		 */
 		OgreOggStaticWavSound(
 			const Ogre::String& name
-			#if OGRE_VERSION_MAJOR == 2
+			#if AV_OGRE_NEXT_VERSION >= 0x20000
 			, Ogre::SceneManager* scnMgr, Ogre::IdType id, Ogre::ObjectMemoryManager *objMemMgr, Ogre::uint8 renderQueueId
 			#endif
 		);
@@ -203,6 +200,9 @@ namespace OgreOggSound
 		std::vector<char> mBufferData;		// Sound data buffer
 		Ogre::String	mAudioName;			// Name of audio file stream (Used with shared buffers)
 		ALint mPreviousOffset;				// Current play position
+		unsigned int	mSampleRate;		// Sample rate of the WAV stream
+		unsigned short	mChannels;			// Number of channels of the WAV stream
+		unsigned short	mBitsPerSample;		// Bits per sample of the WAV stream
 		WavFormatData mFormatData;			// WAVE format structure
 
 		friend class OgreOggSoundManager;	

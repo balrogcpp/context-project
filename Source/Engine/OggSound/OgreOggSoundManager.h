@@ -37,6 +37,7 @@
 #include "LocklessQueue.h"
 
 #include <map>
+#include <memory>
 
 namespace OgreOggSound
 {
@@ -234,6 +235,13 @@ namespace OgreOggSound
 		/** Gets the current global pitch.
 		 */
 		const float getGlobalPitch() const { return mGlobalPitch; }
+		/** Start distinct, loaded static sounds in a single OpenAL operation.
+			Returns false for an empty or invalid group, already playing sounds,
+			or insufficient free and stopped sources. No partial group is queued.
+			In threaded builds this is synchronous. Finish loading the sounds first.
+		 */
+		bool playTogether(const std::vector<OgreOggISound*>& sounds);
+
 		/** Stops all currently playing sounds.
 		 */
 		void stopAllSounds();
@@ -292,7 +300,7 @@ namespace OgreOggSound
 		@note
 			Internal function - SHOULD NOT BE CALLED BY USER CODE.\n
 		 */
-		bool _requestSoundSource(OgreOggISound* sound=0);
+		bool _requestSoundSource(OgreOggISound* sound=0, bool queueIfBusy=true);
 		/** Release a sounds source.
 		@remarks
 			Releases a specified sounds source object back to the system,
@@ -407,6 +415,12 @@ namespace OgreOggSound
 		/** Returns user defined search group name
 		 */
 		Ogre::String getResourceGroupName() const;
+
+		/** Enable per-sound low-pass and shared reverb after init(), before loading sounds.
+		    Returns false when unavailable. On EFX this reserves one effect slot
+		    and takes over the direct filter and auxiliary send 0 on each source.
+		 */
+		bool enableSourceEffects();
 #if OGGSOUND_HAVE_EFX
 #	if OGGSOUND_HAVE_EFX == 1
 		/** Returns XRAM support status.
@@ -797,7 +811,7 @@ namespace OgreOggSound
 		 */
 		void _performAction(const SoundAction& act);
 
-		/** threaded function for streaming updates
+		/** Threaded function for streaming updates
 		@remarks
 			Optional threading function specified in OgreOggPreReqs.h.\n
 			Implemented to handle updating of streamed audio buffers independently of main game thread, 
@@ -841,7 +855,7 @@ namespace OgreOggSound
 		
 		OgreOggISound* _createSoundImpl(
 			const Ogre::String& name,
-			#if OGRE_VERSION_MAJOR == 2
+			#if AV_OGRE_NEXT_VERSION >= 0x20000
 			Ogre::IdType id,
 			#endif
 			const Ogre::String& file,
@@ -884,9 +898,11 @@ namespace OgreOggSound
 				Sound to destroy.
 		 */
 		void _removeFromLists(OgreOggISound* sound=0);
+
 		/** Stops all currently playing sounds.
 		 */
 		void _stopAllSoundsImpl();
+		void _stopSoundImpl(OgreOggISound* sound);
 		/** Applys global pitch.
 		 */
 		void _setGlobalPitchImpl();
@@ -934,6 +950,9 @@ namespace OgreOggSound
 			Queries OpenAL for the supported extentions and lists them with the LogManager.
 		 */
 		void _checkExtensionSupport();
+		void _applySourceEffects(ALuint source, float cutoff, float send);
+		std::unique_ptr<Playback> mPlayback;
+		bool mSourceEffectsEnabled = false;
 #if OGGSOUND_HAVE_EFX
 		/** Checks for EFX hardware support
 		 */
@@ -1031,14 +1050,11 @@ namespace OgreOggSound
 		OgreOggSoundRecord* mRecorder;			// Recorder object
 		RecordDeviceList	mRecordDeviceList;	// List of available capture devices
 
-		//! sorts sound list by distance
-		struct _sortNearToFar;
-		//! sorts sound list by distance
-		struct _sortFarToNear;
-
 #if OGGSOUND_HAVE_EFX
 		/**	EFX Support
 		*/
+		ALuint mSourceReverbSlot = AL_EFFECTSLOT_NULL;
+		ALuint mSourceFilter = AL_FILTER_NULL;
 		bool mEFXSupport;						// EFX present flag
 
 		// Effect objects

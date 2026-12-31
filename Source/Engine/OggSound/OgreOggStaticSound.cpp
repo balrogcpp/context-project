@@ -29,26 +29,28 @@
 */
 
 #include "OgreOggStaticSound.h"
+#include "OgreOggPlayback.h"
 #include <string>
-#include <iostream>
+#include <memory>
 #include "OgreOggSound.h"
+#include "stb/stb_vorbis.h"
 
 namespace OgreOggSound
 {
 	/*/////////////////////////////////////////////////////////////////*/
 	OgreOggStaticSound::OgreOggStaticSound(
 		const Ogre::String& name
-		#if OGRE_VERSION_MAJOR == 2
+		#if AV_OGRE_NEXT_VERSION >= 0x20000
 		, Ogre::SceneManager* scnMgr, Ogre::IdType id, Ogre::ObjectMemoryManager *objMemMgr, Ogre::uint8 renderQueueId
 		#endif
 	) : OgreOggISound(
 		name
-		#if OGRE_VERSION_MAJOR == 2
+		#if AV_OGRE_NEXT_VERSION >= 0x20000
 		, scnMgr, id, objMemMgr, renderQueueId
 		#endif
 	)
-	,mVorbisInfo(0)
-	,mVorbisComment(0)
+	,mSampleRate(0)
+	,mChannels(0)
 	,mPreviousOffset(0)
 	,mAudioName("")
 	{
@@ -62,62 +64,59 @@ namespace OgreOggSound
 		if ( mSoundListener ) mSoundListener->soundDestroyed(this);
 
 		_release();
-		mVorbisInfo=0;
-		mVorbisComment=0;
-		mBufferData.clear();
 	}
 	/*/////////////////////////////////////////////////////////////////*/
 	void OgreOggStaticSound::_openImpl(Ogre::DataStreamPtr& fileStream)
 	{
-		// Store stream pointer
-		mAudioStream = fileStream;
-
-		// Store file name
-		mAudioName = mAudioStream->getName();
-
-		if( ov_open_callbacks(&mAudioStream, &mOggStream, NULL, 0, mOggCallbacks) < 0 )
+		mAudioName = fileStream->getName();
+		// Decode once for native playback. Software effects can reuse the compressed input.
+		std::vector<unsigned char> compressed;
+		_readAll(fileStream, compressed);
+		int error = 0;
+		std::unique_ptr<stb_vorbis, decltype(&stb_vorbis_close)> decoder(
+			stb_vorbis_open_memory(compressed.data(), static_cast<int>(compressed.size()), &error, nullptr),
+			stb_vorbis_close);
+		if (!decoder)
 		{
-			OGRE_EXCEPT(Ogre::Exception::ERR_FILE_NOT_FOUND, "Could not open Ogg stream.", "OgreOggStaticSound::_openImpl()");
+			OGRE_EXCEPT(Ogre::Exception::ERR_FILE_NOT_FOUND, "Could not open Ogg stream (stb_vorbis error " +
+				Ogre::StringConverter::toString(error) + ").", "OgreOggStaticSound::_openImpl()");
 			return;
-		}  
-
-		// Seekable file?
-		if(ov_seekable(&mOggStream)==0)
-		{
-			// Disable seeking
-			mSeekable = false;
 		}
 
-		mVorbisInfo = ov_info(&mOggStream, -1);
-		mVorbisComment = ov_comment(&mOggStream, -1);
-
-		Ogre::LogManager::getSingleton().logMessage("Sound '" + mAudioName + "': Loading OGG - version: " +
-			Ogre::StringConverter::toString(mVorbisInfo->version) + ", " +
-			Ogre::StringConverter::toString(mVorbisInfo->channels) + " channels, " +
-			Ogre::StringConverter::toString(mVorbisInfo->rate) + " Hz, " +
-			Ogre::StringConverter::toString(mVorbisInfo->bitrate_nominal) + " bps");
+		const stb_vorbis_info info = stb_vorbis_get_info(decoder.get());
+		mSampleRate = info.sample_rate;
+		mChannels = info.channels;
 
 		// Get playtime in secs
-		mPlayTime = static_cast<float>(ov_time_total(&mOggStream, -1));
+		mPlayTime = static_cast<float>(stb_vorbis_stream_length_in_seconds(decoder.get()));
+
+		const unsigned int bitrate = mPlayTime > 0.f
+			? static_cast<unsigned int>((compressed.size() * 8.f) / mPlayTime)
+			: 0;
+
+		Ogre::LogManager::getSingleton().logMessage("Sound '" + mAudioName + "': Loading OGG - " +
+			Ogre::StringConverter::toString(mChannels) + " channels, " +
+			Ogre::StringConverter::toString(mSampleRate) + " Hz, " +
+			Ogre::StringConverter::toString(bitrate) + " bps");
 
 		// Check format support
 		if (!_queryBufferInfo())
+		{
 			OGRE_EXCEPT(Ogre::Exception::ERR_INTERNAL_ERROR, "Format NOT supported!", "OgreOggStaticSound::_openImpl()");
+		}
+
+		std::vector<short> pcm;
+		pcm.reserve(static_cast<size_t>(stb_vorbis_stream_length_in_samples(decoder.get())) * mChannels);
+		std::vector<short> chunk(mBufferSize / sizeof(short));
+		while (int frames = stb_vorbis_get_samples_short_interleaved(
+			decoder.get(), mChannels, chunk.data(), static_cast<int>(chunk.size())))
+		{
+			pcm.insert(pcm.end(), chunk.begin(), chunk.begin() + frames * mChannels);
+		}
+		if (pcm.empty())
+			OGRE_EXCEPT(Ogre::Exception::ERR_INTERNAL_ERROR, "No audio data.", "OgreOggStaticSound::_openImpl()");
 
 		alGenBuffers(1, &(*mBuffers)[0]);
-
-		char* data;
-		int sizeRead = 0;
-		int bitStream;
-
-		data = OGRE_ALLOC_T(char, mBufferSize, Ogre::MEMCATEGORY_GENERAL);
-		do
-		{
-			sizeRead = ov_read(&mOggStream, data, static_cast<int>(mBufferSize), 0, 2, 1, &bitStream);
-			mBufferData.insert(mBufferData.end(), data, data + sizeRead);
-		}
-		while(sizeRead > 0);
-		OGRE_FREE(data, Ogre::MEMCATEGORY_GENERAL);
 
 #if OGGSOUND_HAVE_EFX == 1
 		// Upload to XRAM buffers if available
@@ -126,7 +125,7 @@ namespace OgreOggSound
 #endif
 
 		alGetError();
-		alBufferData((*mBuffers)[0], mFormat, &mBufferData[0], static_cast<ALsizei>(mBufferData.size()), mVorbisInfo->rate);
+		_playback().upload((*mBuffers)[0], mFormat, pcm.data(), static_cast<ALsizei>(pcm.size() * sizeof(short)), mSampleRate, &compressed);
 		if ( alGetError()!=AL_NO_ERROR )
 		{
 			OGRE_EXCEPT(Ogre::Exception::ERR_INTERNAL_ERROR, "Unable to load audio data into buffer.", "OgreOggStaticSound::_openImpl()");
@@ -146,6 +145,8 @@ namespace OgreOggSound
 
 		// Set buffer
 		_setSharedProperties(buffer);
+		mSampleRate = buffer->mSampleRate;
+		mChannels = buffer->mChannels;
 
 		// Filename
 		mAudioName = fName;
@@ -158,7 +159,6 @@ namespace OgreOggSound
 	{
 		setSource(AL_NONE);
 		OgreOggSoundManager::getSingleton()._releaseSharedBuffer(mAudioName, (*mBuffers)[0]);
-		if ( !mAudioStream && mVorbisInfo ) ov_clear(&mOggStream);
 		mPlayPosChanged = false;
 		mPlayPos = 0.f;
 	}
@@ -180,19 +180,19 @@ namespace OgreOggSound
 	/*/////////////////////////////////////////////////////////////////*/
 	bool OgreOggStaticSound::_queryBufferInfo()
 	{
-		if (!mVorbisInfo)
+		if (mChannels <= 0)
 		{
 			Ogre::LogManager::getSingleton().logMessage("No vorbis info!");
 			return false;
 		}
 
-		switch(mVorbisInfo->channels)
+		switch(mChannels)
 		{
 		case 1:
 			{
 				mFormat = AL_FORMAT_MONO16;
 				// Set BufferSize to 250ms (Frequency * 2 (16bit) divided by 4 (quarter of a second))
-				mBufferSize = mVorbisInfo->rate >> 1;
+				mBufferSize = mSampleRate >> 1;
 				// IMPORTANT : The Buffer Size must be an exact multiple of the BlockAlignment ...
 				mBufferSize -= (mBufferSize % 2);
 			}
@@ -201,47 +201,47 @@ namespace OgreOggSound
 			{
 				mFormat = AL_FORMAT_STEREO16;
 				// Set BufferSize to 250ms (Frequency * 4 (16bit stereo) divided by 4 (quarter of a second))
-				mBufferSize = mVorbisInfo->rate;
+				mBufferSize = mSampleRate;
 				// IMPORTANT : The Buffer Size must be an exact multiple of the BlockAlignment ...
 				mBufferSize -= (mBufferSize % 4);
 			}
 			break;
 		case 4:
 			{
-				mFormat = alGetEnumValue("AL_FORMAT_QUAD16");
+				mFormat = _queryFormat("AL_FORMAT_QUAD16");
 				if (!mFormat) return false;
 				// Set BufferSize to 250ms (Frequency * 8 (16bit 4-channel) divided by 4 (quarter of a second))
-				mBufferSize = mVorbisInfo->rate * 2;
+				mBufferSize = mSampleRate * 2;
 				// IMPORTANT : The Buffer Size must be an exact multiple of the BlockAlignment ...
 				mBufferSize -= (mBufferSize % 8);
 			}
 			break;
 		case 6:
 			{
-				mFormat = alGetEnumValue("AL_FORMAT_51CHN16");
+				mFormat = _queryFormat("AL_FORMAT_51CHN16");
 				if (!mFormat) return false;
 				// Set BufferSize to 250ms (Frequency * 12 (16bit 6-channel) divided by 4 (quarter of a second))
-				mBufferSize = mVorbisInfo->rate * 3;
+				mBufferSize = mSampleRate * 3;
 				// IMPORTANT : The Buffer Size must be an exact multiple of the BlockAlignment ...
 				mBufferSize -= (mBufferSize % 12);
 			}
 			break;
 		case 7:
 			{
-				mFormat = alGetEnumValue("AL_FORMAT_61CHN16");
+				mFormat = _queryFormat("AL_FORMAT_61CHN16");
 				if (!mFormat) return false;
 				// Set BufferSize to 250ms (Frequency * 16 (16bit 7-channel) divided by 4 (quarter of a second))
-				mBufferSize = mVorbisInfo->rate * 4;
+				mBufferSize = mSampleRate * 4;
 				// IMPORTANT : The Buffer Size must be an exact multiple of the BlockAlignment ...
 				mBufferSize -= (mBufferSize % 16);
 			}
 			break;
 		case 8:
 			{
-				mFormat = alGetEnumValue("AL_FORMAT_71CHN16");
+				mFormat = _queryFormat("AL_FORMAT_71CHN16");
 				if (!mFormat) return false;
 				// Set BufferSize to 250ms (Frequency * 20 (16bit 8-channel) divided by 4 (quarter of a second))
-				mBufferSize = mVorbisInfo->rate * 5;
+				mBufferSize = mSampleRate * 5;
 				// IMPORTANT : The Buffer Size must be an exact multiple of the BlockAlignment ...
 				mBufferSize -= (mBufferSize % 20);
 			}
@@ -252,7 +252,7 @@ namespace OgreOggSound
 
 			mFormat = AL_FORMAT_MONO16;
 			// Set BufferSize to 250ms (Frequency * 2 (16bit) divided by 4 (quarter of a second))
-			mBufferSize = mVorbisInfo->rate >> 1;
+			mBufferSize = mSampleRate >> 1;
 			// IMPORTANT : The Buffer Size must be an exact multiple of the BlockAlignment ...
 			mBufferSize -= (mBufferSize % 2);
 			break;
@@ -278,11 +278,7 @@ namespace OgreOggSound
 			// Validity check
 			if ( mSource!=AL_NONE )
 			{
-				// Need to stop sound BEFORE unqueuing
-				alSourceStop(mSource);
-
-				// Unqueue buffer
-				alSourcei(mSource, AL_BUFFER, 0);
+				_playback().clear(mSource);
 			}
 
 			// Attach new source
@@ -322,7 +318,7 @@ namespace OgreOggSound
 		if ( mPlayPosChanged )
 			setPlayPosition(mPlayPos);
 
-		alSourcePlay(mSource);
+		_playback().play(mSource);
 		mState = SS_PLAYING;
 
 		// Notify listener
@@ -336,8 +332,7 @@ namespace OgreOggSound
 
 		if ( mSource==AL_NONE || isStopped() ) return;
 
-		alSourceStop(mSource);
-		alSourceRewind(mSource);
+		_playback().stop(mSource);
 		mState = SS_STOPPED;
 		mPreviousOffset=0;
 
@@ -359,15 +354,14 @@ namespace OgreOggSound
 	{
 		mLoop = loop;
 
+		// mLoop is applied when a source is attached; no need to warn here.
 		if(mSource != AL_NONE)
 		{
-			alSourcei(mSource, AL_LOOPING, loop);
+			_playback().loop(mSource, loop);
 
 			if ( alGetError() != AL_NO_ERROR )
 				OGRE_LOG_ERROR("OgreOggStaticSound::loop() - Unable to set looping status!");
 		}
-		else
-			Ogre::LogManager::getSingleton().logMessage("OgreOggStaticSound::loop() - No source attached to sound!");
 	}
 	/*/////////////////////////////////////////////////////////////////*/
 	void OgreOggStaticSound::_updateAudioBuffers()
@@ -391,7 +385,7 @@ namespace OgreOggSound
 			ALint bytes=0;
 
 			// Use byte offset to work out current position
-			alGetSourcei(mSource, AL_BYTE_OFFSET, &bytes);
+			bytes = static_cast<ALint>(_playback().offset(mSource, AL_BYTE_OFFSET));
 
 			// Has the audio looped?
 			if ( mPreviousOffset>bytes )

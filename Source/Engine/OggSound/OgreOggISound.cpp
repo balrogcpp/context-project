@@ -29,56 +29,21 @@
 */
 
 #include "OgreOggISound.h"
+#include "OgreOggPlayback.h"
 #include "OgreOggSound.h"
 #include <OgreMovableObject.h>
+#include <cmath>
 
 namespace OgreOggSound
 {
-	/*
-	** These next four methods are custom accessor functions to allow the Ogg Vorbis
-	** libraries to be able to stream audio data directly from an Ogre::DataStreamPtr
-	*/
-	size_t	OOSStreamRead(void *ptr, size_t size, size_t nmemb, void *datasource)
-	{
-		Ogre::DataStreamPtr dataStream = *reinterpret_cast<Ogre::DataStreamPtr*>(datasource);
-		return dataStream->read(ptr, size * nmemb);
-	}
-	int		OOSStreamSeek(void *datasource, ogg_int64_t offset, int whence)
-	{
-		Ogre::DataStreamPtr dataStream = *reinterpret_cast<Ogre::DataStreamPtr*>(datasource);
-		switch(whence)
-		{
-		case SEEK_SET:
-			dataStream->seek(offset);
-			break;
-		case SEEK_END:
-			dataStream->seek(dataStream->size());
-			// Falling through purposefully here
-		case SEEK_CUR:
-			dataStream->skip(offset);
-			break;
-		}
-
-		return 0;
-	}
-	int		OOSStreamClose(void *datasource)
-	{
-		return 0;
-	}
-	long	OOSStreamTell(void *datasource)
-	{
-		Ogre::DataStreamPtr dataStream = *reinterpret_cast<Ogre::DataStreamPtr*>(datasource);
-		return static_cast<long>(dataStream->tell());
-	}
-
 	/*/////////////////////////////////////////////////////////////////*/
 	OgreOggISound::OgreOggISound(
 		const Ogre::String& name
-		#if OGRE_VERSION_MAJOR == 2
+		#if AV_OGRE_NEXT_VERSION >= 0x20000
 		, Ogre::SceneManager* scnMgr, Ogre::IdType id, Ogre::ObjectMemoryManager *objMemMgr, Ogre::uint8 renderQueueId
 		#endif
 	) : 
-	#if OGRE_VERSION_MAJOR == 2 && OGRE_VERSION_MINOR > 0
+	#if AV_OGRE_NEXT_VERSION >= 0x20100
 	MovableObject(id, objMemMgr, scnMgr, renderQueueId),
 	mPosition(0,0,0),
 	mDirection(0,0,0),
@@ -115,7 +80,7 @@ namespace OgreOggSound
 	,mAudioOffset(0)
 	,mAudioEnd(0)
 	,mLoopOffset(0)
-	#if OGRE_VERSION_MAJOR != 2
+	#if !AV_OGRE_NEXT_VERSION
 	,mLocalTransformDirty(true)
 	#endif
 	,mDisable3D(false)
@@ -126,13 +91,8 @@ namespace OgreOggSound
 	,mAwaitingDestruction(0)
 	,mSoundListener(0)
 	{
-		// Init some oggVorbis callbacks
-		mOggCallbacks.read_func	= OOSStreamRead;
-		mOggCallbacks.close_func= OOSStreamClose;
-		mOggCallbacks.seek_func	= OOSStreamSeek;
-		mOggCallbacks.tell_func	= OOSStreamTell;
 		mBuffers.reset();
-		#if OGRE_VERSION_MAJOR == 2
+		#if AV_OGRE_NEXT_VERSION >= 0x20000
 		setLocalAabb(Ogre::Aabb::BOX_NULL);
 		setQueryFlags(0);
 		#endif
@@ -143,7 +103,45 @@ namespace OgreOggSound
 		OgreOggSoundManager::getSingletonPtr()->_releaseSoundImpl(this);
 	}
 	/*/////////////////////////////////////////////////////////////////*/
-	#if OGRE_VERSION_MAJOR == 2
+	void OgreOggISound::_readAll(const Ogre::DataStreamPtr& stream, std::vector<unsigned char>& out)
+	{
+		out.clear();
+		if (!stream) return;
+
+		const size_t streamSize = stream->size();
+		if (streamSize > 0)
+		{
+			stream->seek(0);
+			out.resize(streamSize);
+			size_t total = 0;
+			while (total < streamSize)
+			{
+				const size_t bytesRead = stream->read(&out[total], streamSize - total);
+				if (bytesRead == 0) break;
+				total += bytesRead;
+			}
+			out.resize(total);
+			return;
+		}
+
+		// Non-seekable stream: read until EOF.
+		char buffer[64 * 1024];
+		while (!stream->eof())
+		{
+			const size_t bytesRead = stream->read(buffer, sizeof(buffer));
+			if (bytesRead == 0) break;
+			out.insert(out.end(), buffer, buffer + bytesRead);
+		}
+	}
+	/*/////////////////////////////////////////////////////////////////*/
+	ALenum OgreOggISound::_queryFormat(const char* name)
+	{
+		alGetError();
+		const ALenum format = alGetEnumValue(name);
+		return alGetError() == AL_NO_ERROR ? format : AL_NONE;
+	}
+	/*/////////////////////////////////////////////////////////////////*/
+	#if AV_OGRE_NEXT_VERSION >= 0x20000
 	Ogre::String OgreOggISound::getName() {
 		return mName;
 	}
@@ -191,7 +189,7 @@ namespace OgreOggSound
 		action.mParams = 0;
 		OgreOggSoundManager::getSingletonPtr()->_requestSoundAction(action);
 #else
-		_stopImpl();
+		OgreOggSoundManager::getSingleton()._stopSoundImpl(this);
 #endif
 	}
 	/*/////////////////////////////////////////////////////////////////*/
@@ -446,11 +444,38 @@ namespace OgreOggSound
 		return val;
 	}
 	/*/////////////////////////////////////////////////////////////////*/
+	Playback& OgreOggISound::_playback() const
+	{
+		return *OgreOggSoundManager::getSingleton().mPlayback;
+	}
+
+	void OgreOggISound::_updateSourceEffects()
+	{
+		if (mSource != AL_NONE)
+			OgreOggSoundManager::getSingleton()._applySourceEffects(mSource, mLowPassCutoff, mReverbSend);
+	}
+
+	void OgreOggISound::setLowPassCutoff(float hz)
+	{
+		if (!std::isfinite(hz) || hz < 0.f || hz == mLowPassCutoff) return;
+		mLowPassCutoff = hz;
+		_updateSourceEffects();
+	}
+
+	void OgreOggISound::setReverbSend(float gain)
+	{
+		if (!(gain >= 0.f && gain <= 1.f) || gain == mReverbSend) return;
+		mReverbSend = gain;
+		_updateSourceEffects();
+	}
+
 	void OgreOggISound::_initSource()
 	{
 		//'reset' the source properties 		
 		if(mSource != AL_NONE)
 		{
+			// A borrowed source can still have another sound's settings.
+			_updateSourceEffects();
 			alSourcef (mSource, AL_GAIN, mGain);
 			alSourcef (mSource, AL_MAX_GAIN, mMaxGain);
 			alSourcef (mSource, AL_MIN_GAIN, mMinGain);
@@ -543,7 +568,7 @@ namespace OgreOggSound
 			return;
 
 		alSourcePause(mSource);
-		alGetSourcef(mSource, AL_SEC_OFFSET, &mPlayPos);
+		mPlayPos = _playback().offset(mSource, AL_SEC_OFFSET);
 	}
 	/*/////////////////////////////////////////////////////////////////*/
 	void OgreOggISound::_recoverPlayPosition()
@@ -552,7 +577,7 @@ namespace OgreOggSound
 			return;
 
 		alGetError();
-		alSourcef(mSource, AL_SEC_OFFSET, mPlayPos);
+		_playback().seek(mSource, mPlayPos);
 		if (alGetError())
 		{
 			OGRE_LOG_ERROR("OgreOggISound::_recoverPlayPosition() - Unable to set play position");
@@ -580,7 +605,7 @@ namespace OgreOggSound
 		seconds = std::fmod(seconds, mPlayTime);
 
 		alGetError();
-		alSourcef(mSource, AL_SEC_OFFSET, seconds);
+		_playback().seek(mSource, seconds);
 		if (alGetError())
 		{
 			OGRE_LOG_ERROR("OgreOggISound::setPlayPosition() - Error setting play position");
@@ -596,7 +621,7 @@ namespace OgreOggSound
 		// Set offset if source available
 		ALfloat offset=-1.f;
 		alGetError();
-		alGetSourcef(mSource, AL_SEC_OFFSET, &offset);
+		offset = _playback().offset(mSource, AL_SEC_OFFSET);
 		if (alGetError())
 		{
 			OGRE_LOG_ERROR("OgreOggISound::setPlayPosition() - Error getting play position");
@@ -657,7 +682,7 @@ namespace OgreOggSound
 	/*/////////////////////////////////////////////////////////////////*/
 	void OgreOggISound::update(float fTime)
 	{
-		#if OGRE_VERSION_MAJOR != 2
+		#if !AV_OGRE_NEXT_VERSION
 		if (mLocalTransformDirty)
 		{
 			Ogre::Vector3 position(0, 0, 0);
@@ -694,9 +719,11 @@ namespace OgreOggSound
 		_updateFade(fTime);
 	}
 	/*/////////////////////////////////////////////////////////////////*/
+	const Ogre::String MOT_OGG_ISOUND = "OgreOggISound";
+	/*/////////////////////////////////////////////////////////////////*/
 	const Ogre::String& OgreOggISound::getMovableType(void) const
 	{
-		return OgreOggSoundFactory::FACTORY_TYPE_NAME;
+		return MOT_OGG_ISOUND;
 	}
 	/*/////////////////////////////////////////////////////////////////*/
 	const Ogre::AxisAlignedBox& OgreOggISound::getBoundingBox(void) const
@@ -717,7 +744,7 @@ namespace OgreOggSound
 	/*/////////////////////////////////////////////////////////////////*/
 	void OgreOggISound::_notifyAttached(
 		Ogre::Node* node
-		#if OGRE_VERSION_MAJOR != 2
+		#if !AV_OGRE_NEXT_VERSION
 		, bool isTagPoint
 		#endif
 	)
@@ -725,12 +752,12 @@ namespace OgreOggSound
 		// Call base class notify
 		Ogre::MovableObject::_notifyAttached(
 			node
-			#if OGRE_VERSION_MAJOR != 2
+			#if !AV_OGRE_NEXT_VERSION
 			, isTagPoint
 			#endif
 		);
 
-		#if OGRE_VERSION_MAJOR != 2
+		#if !AV_OGRE_NEXT_VERSION
 		// Immediately set position/orientation when attached
 		mLocalTransformDirty = true;
 		#endif
@@ -740,7 +767,7 @@ namespace OgreOggSound
 		return;
 	}
 	/*/////////////////////////////////////////////////////////////////*/
-	#if OGRE_VERSION_MAJOR != 2
+	#if !AV_OGRE_NEXT_VERSION
 	void OgreOggISound::_notifyMoved(void) 
 	{ 
 		// Call base class notify
@@ -752,7 +779,7 @@ namespace OgreOggSound
 	void OgreOggISound::_updateRenderQueue(Ogre::RenderQueue *queue, Ogre::Camera *camera, const Ogre::Camera *lodCamera) {
 	}
 	#endif
-	#if OGRE_VERSION_MAJOR != 2
+	#if !AV_OGRE_NEXT_VERSION
 	/*/////////////////////////////////////////////////////////////////*/
 	void OgreOggISound::visitRenderables(Ogre::Renderable::Visitor* visitor, bool debugRenderables)
 	{
