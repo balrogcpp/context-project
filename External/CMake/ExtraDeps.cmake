@@ -282,26 +282,6 @@ externalproject_add(Target_ryaml
 )
 
 
-externalproject_add(Target_json
-        EXCLUDE_FROM_ALL true
-        PREFIX ${DEPS_PREFIX_LOCATION}
-        DOWNLOAD_DIR ${DEPS_SOURCE_LOCATION}
-        SOURCE_DIR ${DEPS_SOURCE_LOCATION}/Target_json
-        DOWNLOAD_COMMAND ${CMAKE_COMMAND} -E chdir ${DEPS_SOURCE_LOCATION}
-        ${CMAKE_COMMAND} -DTARGET=Target_json
-        -DREPO=https://github.com/nlohmann/json.git
-        -DTAG=v3.12.0
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/CMake/FetchSource.cmake
-        CMAKE_GENERATOR ${CMAKE_GENERATOR}
-        CMAKE_GENERATOR_PLATFORM ${CMAKE_GENERATOR_PLATFORM}
-        CMAKE_GENERATOR_TOOLSET ${CMAKE_GENERATOR_TOOLSET}
-        CMAKE_ARGS
-        ${EXTERNAL_PROJECT_CFG}
-        -DJSON_BuildTests=OFF
-        -DJSON_MultipleHeaders=OFF
-)
-
-
 externalproject_add(Target_enet
         EXCLUDE_FROM_ALL true
         BUILD_IN_SOURCE false
