@@ -187,7 +187,7 @@ externalproject_add(Target_cpr
         DOWNLOAD_COMMAND ${CMAKE_COMMAND} -E chdir ${DEPS_SOURCE_LOCATION}
         ${CMAKE_COMMAND} -DTARGET=Target_cpr
         -DREPO=https://github.com/libcpr/cpr.git
-        -DTAG=1.14.2
+        -DTAG=1.15.1
         -DPATCH=${DEPS_PATCH_LOCATION}/cpr-1.10.5.patch
         -P ${CMAKE_CURRENT_SOURCE_DIR}/CMake/FetchSource.cmake
         CMAKE_GENERATOR ${CMAKE_GENERATOR}
