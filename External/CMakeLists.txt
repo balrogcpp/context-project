@@ -311,7 +311,7 @@ externalproject_add(Target_OGRE
         ${CMAKE_COMMAND} -DTARGET=Target_OGRE
         -DREPO=https://github.com/OGRECave/ogre.git
         -DTAG=v14.6.6
-        -DPATCH=${DEPS_PATCH_LOCATION}/ogre-14.6.4.patch
+        -DPATCH=${DEPS_PATCH_LOCATION}/ogre-14.6.6.patch
         -P ${CMAKE_CURRENT_SOURCE_DIR}/CMake/FetchSource.cmake
         CMAKE_GENERATOR ${CMAKE_GENERATOR}
         CMAKE_GENERATOR_PLATFORM ${CMAKE_GENERATOR_PLATFORM}
