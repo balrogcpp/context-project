@@ -125,7 +125,7 @@ externalproject_add(Target_Bullet
         SOURCE_DIR ${DEPS_SOURCE_LOCATION}/Target_Bullet
         DOWNLOAD_COMMAND ${CMAKE_COMMAND} -E chdir ${DEPS_SOURCE_LOCATION}
         ${CMAKE_COMMAND} -DTARGET=Target_Bullet
-        -DREPO=https://github.com/bulletphysics/bullet3.git
+        -DREPO=https://github.com/bulletphysics/bullet3-legacy.git
         -DTAG=3.25
         -P ${CMAKE_CURRENT_SOURCE_DIR}/CMake/FetchSource.cmake
         CMAKE_GENERATOR ${CMAKE_GENERATOR}
