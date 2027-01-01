@@ -7,18 +7,13 @@ WORKDIR /var/build
 
 # git zip etc.
 RUN apt-get update \
-    && apt-get -y install --no-install-recommends curl ca-certificates gnupg2 apt-transport-https software-properties-common \
-    && add-apt-repository -y ppa:ubuntu-toolchain-r/test \
-    && apt-get update \
-    && apt-get -y install --no-install-recommends zip unzip xz-utils make autoconf file patch \
-    && apt-get -y purge software-properties-common \
-    && apt-get -y autoremove --purge \
+    && apt-get -y install --no-install-recommends curl ca-certificates gnupg2 apt-transport-https zip unzip xz-utils make autoconf file patch \
     && apt-get clean
 
 
 ARG CLANG_MAJOR=23
 ARG CLANG_VERSION=2300
-ARG STDLIB_APT_MAJOR=15
+ARG STDLIB_APT_MAJOR=10
 RUN echo "deb http://apt.llvm.org/${UBUNTU_VERSION} llvm-toolchain-${UBUNTU_VERSION}-${CLANG_MAJOR} main" >> /etc/apt/sources.list \
     && curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | apt-key add - \
     && apt-get update \
@@ -47,8 +42,8 @@ ARG MINGW_VERSION=14.0.0
 ARG GCC_VERSION=16.2.0
 ARG GCC_VERSION_DEC=1620
 ARG PKG_CONFIG_VERSION=0.29.2
-ARG GCC_APT_MAJOR=13
-ARG GCC_APT_MAJOR_DEC=1300
+ARG GCC_APT_MAJOR=10
+ARG GCC_APT_MAJOR_DEC=1000
 RUN apt-get update \
     && curl -fSL ${FREEDESKTOP_MIRROR}/releases/pkg-config-${PKG_CONFIG_VERSION}.tar.gz | tar -xz \
     && curl -fSL ${GNU_MIRROR}/binutils/releases/binutils-${BINUTILS_VERSION}.tar.xz | tar -xJ \
