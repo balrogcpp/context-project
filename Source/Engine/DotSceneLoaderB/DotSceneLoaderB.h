@@ -79,16 +79,17 @@ protected:
     Ogre::Camera *mCamera;
     Ogre::String m_sGroupName;
     Ogre::ColourValue mBackgroundColour;
+    Ogre::String mItemPrefix;
 };
 
 class DotScenePluginB : public Plugin
 {
     const String& getName() const override;
 
-    void install() override {}
-    void initialise() override;
-    void shutdown() override;
-    void uninstall() override {}
+    void install() override;
+    void initialise() override {}
+    void uninstall() override;
+    void shutdown() override {}
 private:
     Codec* mCodec;
 };
