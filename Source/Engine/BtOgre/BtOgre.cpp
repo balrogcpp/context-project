@@ -241,6 +241,11 @@ protected:
     btCollisionWorld* mBtWorld;
 
 public:
+    /// mesh of an internally created trimesh shape, which does not own it
+    std::unique_ptr<btStridingMeshInterface> mMeshInterface;
+    /// listener allocated by attachCollisionObject
+    std::unique_ptr<EntityCollisionListener> mListener;
+
     CollisionObject(btCollisionObject* btBody, btCollisionWorld* btWorld) : mBtBody(btBody), mBtWorld(btWorld) {}
     virtual ~CollisionObject()
   {
@@ -371,10 +376,10 @@ public:
         : RigidBody(btBody, btWorld), hfdata(data) {}
     ~TerrainRigidBody()
     {
-        delete hfdata.terrainHeights;
+        delete[] hfdata.terrainHeights;
     }
 };
-btRigidBody* DynamicsWorld::addTerrainRigidBody(TerrainGroup* terrainGroup, long x, long y, int group, int mask)
+btRigidBody* DynamicsWorld::addTerrainRigidBody(TerrainGroup* terrainGroup, long x, long y, int group, int mask, bool debugDraw)
 {
     Terrain* terrain = nullptr;
 #ifdef OGRE_BUILD_COMPONENT_TERRAIN
@@ -382,7 +387,7 @@ btRigidBody* DynamicsWorld::addTerrainRigidBody(TerrainGroup* terrainGroup, long
 #endif
     return addTerrainRigidBody(terrain, group, mask);
 }
-btRigidBody* DynamicsWorld::addTerrainRigidBody(Terrain* terrain, int group, int mask)
+btRigidBody* DynamicsWorld::addTerrainRigidBody(Terrain* terrain, int group, int mask, bool debugDraw)
 {
 #ifdef OGRE_BUILD_COMPONENT_TERRAIN
     btVector3 inertia(0, 0, 0);
@@ -400,6 +405,8 @@ btRigidBody* DynamicsWorld::addTerrainRigidBody(Terrain* terrain, int group, int
     auto objWrapper = std::make_shared<TerrainRigidBody>(rb, mBtWorld, hfdata);
     node->getUserObjectBindings().setUserAny("BtCollisionObject", objWrapper);
     rb->setCollisionFlags(rb->getCollisionFlags() | btCollisionObject::CF_STATIC_OBJECT);
+    if (!debugDraw)
+        rb->setCollisionFlags(rb->getCollisionFlags() | btCollisionObject::CF_DISABLE_VISUALIZE_OBJECT);
     rb->getWorldTransform().setOrigin(convert(hfdata.bodyPosition));
     rb->getWorldTransform().setRotation(convert(Quaternion::IDENTITY));
 
@@ -423,6 +430,8 @@ btCollisionObject* CollisionWorld::addCollisionObject(Entity* ent, ColliderType 
 
     // transfer ownership to node
     auto objWrapper = std::make_shared<CollisionObject>(co, mBtWorld);
+    if (ct == CT_TRIMESH)
+        objWrapper->mMeshInterface.reset(static_cast<btTriangleMeshShape*>(cs)->getMeshInterface());
     node->getUserObjectBindings().setUserAny("BtCollisionObject", objWrapper);
 
     return co;
@@ -455,8 +464,10 @@ void CollisionWorld::attachCollisionObject(btCollisionObject* collisionObject, E
         mBtWorld->addCollisionObject(collisionObject, group, mask);
 
     // transfer ownership to node
-    collisionObject->setUserPointer(new EntityCollisionListener{ent, nullptr});
+    //collisionObject->setUserPointer(new EntityCollisionListener{ent, nullptr});
     auto objWrapper = std::make_shared<CollisionObject>(collisionObject, mBtWorld);
+    objWrapper->mListener.reset(new EntityCollisionListener{ent, nullptr});
+    collisionObject->setUserPointer(objWrapper->mListener.get());
     node->getUserObjectBindings().setUserAny("BtCollisionObject", objWrapper);
 }
 
@@ -591,7 +602,8 @@ void VertexIndexToShape::addAnimatedVertexData(const VertexData* vertex_data, co
 
     HardwareVertexBufferSharedPtr vbuf = vertex_data->vertexBufferBinding->getBuffer(bneElem->getSource());
     const unsigned int vSize = (unsigned int)vbuf->getVertexSize();
-    unsigned char* vertex = static_cast<unsigned char*>(vbuf->lock(HardwareBuffer::HBL_READ_ONLY));
+    unsigned char* vertex = static_cast<unsigned char*>(vbuf->lock(HardwareBuffer::HBL_READ_ONLY)) +
+                                vertex_data->vertexStart * vSize;
 
     unsigned char* pBone;
 
@@ -909,6 +921,28 @@ void DebugDrawer::drawLine(const btVector3& from, const btVector3& to, const btV
   mLines.colour(col);
 }
 
+struct DeepPenetrationContactResultCallback : public btManifoldResult
+{
+    DeepPenetrationContactResultCallback(const btCollisionObjectWrapper* body0Wrap,
+                                         const btCollisionObjectWrapper* body1Wrap)
+        : btManifoldResult(body0Wrap, body1Wrap), mPenetrationDistance(0)
+    {
+    }
+    float mPenetrationDistance;
+    btVector3 mNormal, mPoint;
+    void reset() { mPenetrationDistance = 0.0f; }
+    bool hasHit() { return mPenetrationDistance < 0.0f; }
+    void addContactPoint(const btVector3& normalOnBInWorld, const btVector3& pointInWorldOnB, btScalar depth) override
+    {
+        if (mPenetrationDistance > depth)
+        {
+            const bool isSwapped = m_manifoldPtr->getBody0() != m_body0Wrap->getCollisionObject();
+            mPenetrationDistance = depth;
+            mPoint = isSwapped ? (pointInWorldOnB + (normalOnBInWorld * depth)) : pointInWorldOnB;
+            mNormal = isSwapped ? normalOnBInWorld * -1 : normalOnBInWorld;
+        }
+    }
+};
 /* Taken from btKinematicCharacterController */
 bool KinematicMotionSimple::recoverFromPenetration(btCollisionWorld* collisionWorld)
 {
@@ -923,6 +957,7 @@ bool KinematicMotionSimple::recoverFromPenetration(btCollisionWorld* collisionWo
     btVector3 minAabb, maxAabb;
     bool shapes_found = false;
     btTransform bodyPosition = mGhostObject->getWorldTransform();
+    btDispatcher* dispatch = collisionWorld->getDispatcher();
 
     /* This is taken from Godot to implement btCompoundShape here */
     for (int kinIndex = 0; kinIndex < (int)mCollisionShapes.size(); kinIndex++)
@@ -956,15 +991,17 @@ bool KinematicMotionSimple::recoverFromPenetration(btCollisionWorld* collisionWo
     {
         return false;
     }
-    collisionWorld->getBroadphase()->setAabb(mGhostObject->getBroadphaseHandle(), minAabb, maxAabb,
-                                             collisionWorld->getDispatcher());
+    collisionWorld->getBroadphase()->setAabb(mGhostObject->getBroadphaseHandle(), minAabb, maxAabb, dispatch);
 
     bool penetration = false;
 
-    collisionWorld->getDispatcher()->dispatchAllCollisionPairs(
-        mGhostObject->getOverlappingPairCache(), collisionWorld->getDispatchInfo(), collisionWorld->getDispatcher());
+    dispatch->dispatchAllCollisionPairs(mGhostObject->getOverlappingPairCache(), collisionWorld->getDispatchInfo(),
+                                        dispatch);
 
     mCurrentPosition = mGhostObject->getWorldTransform().getOrigin();
+
+    mIsOnFloor = false;
+    mManifolds = 0;
 
     /* Narrow phase supports btCollisionShape already */
     for (int i = 0; i < mGhostObject->getOverlappingPairCache()->getNumOverlappingPairs(); i++)
@@ -976,13 +1013,11 @@ bool KinematicMotionSimple::recoverFromPenetration(btCollisionWorld* collisionWo
         btCollisionObject* obj0 = static_cast<btCollisionObject*>(collisionPair->m_pProxy0->m_clientObject);
         btCollisionObject* obj1 = static_cast<btCollisionObject*>(collisionPair->m_pProxy1->m_clientObject);
 
-        /* TODO: implement filtering
-        if ((obj0 && !obj0->hasContactResponse()) || (obj1 && !obj1->hasContactResponse()))
-        {
-            std::cout << "No contact response\n";
+        /* Do not de-penetrate from objects which have no contact response setting.
+         * However the body itself is de-penetrated regardless of this setting */
+        if ((obj0 != mGhostObject && !obj0->hasContactResponse()) ||
+            (obj1 != mGhostObject && !obj1->hasContactResponse()))
             continue;
-        }
-        */
 
         if (!needsCollision(obj0, obj1))
             continue;
@@ -990,27 +1025,53 @@ bool KinematicMotionSimple::recoverFromPenetration(btCollisionWorld* collisionWo
         if (collisionPair->m_algorithm)
             collisionPair->m_algorithm->getAllContactManifolds(mManifoldArray);
 
-        for (int j = 0; j < mManifoldArray.size(); j++)
+        mManifolds += mManifoldArray.size();
+        if (mManifoldArray.size() == 0 && mAllowManualNarrowPhase)
         {
-            btPersistentManifold* manifold = mManifoldArray[j];
-            btScalar directionSign = manifold->getBody0() == mGhostObject ? btScalar(-1.0) : btScalar(1.0);
-            for (int p = 0; p < manifold->getNumContacts(); p++)
+            /* Manual narrow phase: because Bullet does not collide ghosts by default */
+            btCollisionObjectWrapper obA(NULL, obj0->getCollisionShape(), obj0, obj0->getWorldTransform(), -1, i);
+            btCollisionObjectWrapper obB(NULL, obj1->getCollisionShape(), obj1, obj1->getWorldTransform(), -1, 0);
+            btCollisionAlgorithm* algorithm = dispatch->findAlgorithm(&obA, &obB, NULL, BT_CONTACT_POINT_ALGORITHMS);
+            DeepPenetrationContactResultCallback contactPointResult(&obA, &obB);
+
+            algorithm->processCollision(&obA, &obB, collisionWorld->getDispatchInfo(), &contactPointResult);
+            algorithm->~btCollisionAlgorithm();
+            dispatch->freeCollisionAlgorithm(algorithm);
+            if (contactPointResult.hasHit())
             {
-                const btManifoldPoint& pt = manifold->getContactPoint(p);
-
-                btScalar dist = pt.getDistance();
-
-                if (dist < -mMaxPenetrationDepth)
+                btVector3 touchingNormal = contactPointResult.mNormal;
+                mCurrentPosition += touchingNormal * contactPointResult.mPenetrationDistance * btScalar(0.2);
+                penetration = true;
+            }
+        }
+        else
+        {
+            for (int j = 0; j < mManifoldArray.size(); j++)
+            {
+                btPersistentManifold* manifold = mManifoldArray[j];
+                btScalar directionSign = manifold->getBody0() == mGhostObject ? btScalar(-1.0) : btScalar(1.0);
+                for (int p = 0; p < manifold->getNumContacts(); p++)
                 {
-                    // TODO: cause problems on slopes, not sure if it is needed
-                    // if (dist < maxPen)
-                    //{
-                    //	maxPen = dist;
-                    //	m_touchingNormal = pt.m_normalWorldOnB * directionSign;//??
+                    const btManifoldPoint& pt = manifold->getContactPoint(p);
 
-                    //}
-                    mCurrentPosition += pt.m_normalWorldOnB * directionSign * dist * btScalar(0.2);
-                    penetration = true;
+                    btScalar dist = pt.getDistance();
+
+                    if (dist < -mMaxPenetrationDepth)
+                    {
+                        // TODO: cause problems on slopes, not sure if it is needed
+                        // if (dist < maxPen)
+                        //{
+                        //	maxPen = dist;
+                        //	m_touchingNormal = pt.m_normalWorldOnB * directionSign;//??
+
+                        //}
+                        btVector3 touchingNormal = pt.m_normalWorldOnB;
+                        if (touchingNormal.y() > 0 && (touchingNormal.y() > Ogre::Math::Abs(touchingNormal.x()) ||
+                                                       touchingNormal.y() > Ogre::Math::Abs(touchingNormal.z())))
+                            mIsOnFloor = true;
+                        mCurrentPosition += pt.m_normalWorldOnB * directionSign * dist * btScalar(0.2);
+                        penetration = true;
+                    }
                 }
             }
         }
@@ -1018,6 +1079,7 @@ bool KinematicMotionSimple::recoverFromPenetration(btCollisionWorld* collisionWo
     btTransform newTrans = mGhostObject->getWorldTransform();
     newTrans.setOrigin(mCurrentPosition);
     mGhostObject->setWorldTransform(newTrans);
+    mIsPenetrating = penetration;
     return penetration;
 }
 bool KinematicMotionSimple::needsCollision(const btCollisionObject* body0, const btCollisionObject* body1)
@@ -1071,7 +1133,7 @@ void KinematicMotionSimple::setupCollisionShapes(btCollisionObject* body)
     {
         btCompoundShape* cshape = static_cast<btCompoundShape*>(root_shape);
         shape_list.push_back({cshape, root_xform});
-}
+    }
     else
     {
         mCollisionShapes.push_back(root_shape);
@@ -1108,7 +1170,9 @@ void KinematicMotionSimple::setupCollisionShapes(btCollisionObject* body)
     OgreAssert(mCollisionShapes.size() > 0, "No collision shapes");
 }
 KinematicMotionSimple::KinematicMotionSimple(btPairCachingGhostObject* ghostObject, Node* node)
-    : btActionInterface(), mGhostObject(ghostObject), mNode(node)
+    : btActionInterface(), mGhostObject(ghostObject), mMaxPenetrationDepth(0.0f),
+      mNode(node), mIsOnFloor(false), mIsPenetrating(false), mManifolds(0),
+      mAllowManualNarrowPhase(false)
 {
     btTransform nodeXform;
     nodeXform.setRotation(convert(node->getOrientation()));

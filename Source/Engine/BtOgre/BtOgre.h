@@ -124,6 +124,7 @@ protected:
     std::unique_ptr<btCollisionDispatcher> mDispatcher;
     std::unique_ptr<btConstraintSolver> mSolver;
     std::unique_ptr<btBroadphaseInterface> mBroadphase;
+
     btCollisionWorld* mBtWorld;
     btGhostPairCallback* mGhostPairCallback;
 #if (OGRE_THREAD_SUPPORT > 0)
@@ -132,7 +133,7 @@ protected:
 #endif
 
 public:
-    CollisionWorld(btCollisionWorld* btWorld) : mBtWorld(btWorld) {}
+    CollisionWorld(btCollisionWorld* btWorld) : mBtWorld(btWorld), mGhostPairCallback(nullptr) {}
     virtual ~CollisionWorld();
 
     btCollisionObject* addCollisionObject(Ogre::Entity* ent, ColliderType ct, int group = 1, int mask = -1);
@@ -152,6 +153,10 @@ class KinematicMotionSimple : public btActionInterface
     btManifoldArray mManifoldArray;
     btScalar mMaxPenetrationDepth;
     Ogre::Node* mNode;
+    bool mIsOnFloor;
+    bool mIsPenetrating;
+    int mManifolds;
+    bool mAllowManualNarrowPhase;
     virtual bool needsCollision(const btCollisionObject* body0, const btCollisionObject* body1);
     void preStep(btCollisionWorld* collisionWorld);
     void playerStep(btCollisionWorld* collisionWorld, btScalar dt);
@@ -163,6 +168,18 @@ public:
     bool recoverFromPenetration(btCollisionWorld* collisionWorld);
     virtual void updateAction(btCollisionWorld* collisionWorld, btScalar deltaTimeStep) override;
     virtual void debugDraw(btIDebugDraw* debugDrawer) override;
+    bool isOnFloor() const { return mIsOnFloor; }
+    bool isPenetrating() const { return mIsPenetrating; }
+    int getManifolds() const { return mManifolds; }
+    /** Enable manual narrow phase
+     * @param enable if enabled
+    */
+    void enableManualNarrowPhase(bool enable)
+    {
+        mAllowManualNarrowPhase = enable;
+    }
+    /** Report manual narrow phase enabled status */
+    bool isManualNarrowPhaseEnabled() const { return mAllowManualNarrowPhase; }
 };
 /// simplified wrapper with automatic memory management
 class DynamicsWorld : public CollisionWorld
@@ -180,7 +197,7 @@ public:
     * @param listener a listener to call on collision with other objects
     * @param group the collision group
     * @param mask the collision mask
-     */
+    */
     btRigidBody* addRigidBody(float mass, Ogre::Entity* ent, ColliderType ct, CollisionListener* listener = nullptr,
                               int group = 1, int mask = -1);
     btRigidBody* addKinematicRigidBody(Ogre::Entity* ent, ColliderType ct, int group = 1, int mask = -1);
@@ -191,14 +208,16 @@ public:
      * @param y y coordinate of the terrain slot
      * @param group the collision group
      * @param mask the collision mask
+     * @param debugDraw allow debug drawing
      */
-    btRigidBody* addTerrainRigidBody(Ogre::TerrainGroup* terrainGroup, long x, long y, int group = 1, int mask = -1);
+    btRigidBody* addTerrainRigidBody(Ogre::TerrainGroup* terrainGroup, long x, long y, int group = 1, int mask = -1, bool debugDraw = false);
     /** Add static body for Ogre terrain
      * @param terrain the terrain
      * @param group the collision group
      * @param mask the collision mask
+     * @param debugDraw allow debug drawing
      */
-    btRigidBody* addTerrainRigidBody(Ogre::Terrain* terrain, int group = 1, int mask = -1);
+    btRigidBody* addTerrainRigidBody(Ogre::Terrain* terrain, int group = 1, int mask = -1, bool debugDraw = false);
 
     void attachRigidBody(btRigidBody *rigidBody, Ogre::Entity *ent, CollisionListener* listener = nullptr,
                               int group = 1, int mask = -1);
