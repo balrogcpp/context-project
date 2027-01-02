@@ -60,9 +60,10 @@ RUN mkdir build && cd build \
 
 
 # android aarch64
-ARG ANDROID_CMD_VERSION=14742923
+ARG ANDROID_CMD_VERSION=15859902
 ARG ANDROID_JAVA_MAJOR=17
 ENV ANDROID_HOME=/usr/local/android-sdk
+ENV ANDROID_SDK_ROOT=/usr/local/android-sdk
 RUN apt-get update \
     && apt-get -y install --no-install-recommends openjdk-${ANDROID_JAVA_MAJOR}-jdk \
     && mkdir $ANDROID_HOME && cd $ANDROID_HOME \
